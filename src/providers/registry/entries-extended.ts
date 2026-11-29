@@ -2015,39 +2015,40 @@ export const PROVIDER_REGISTRY_EXTENDED: readonly ProviderRegistryEntry[] = [
     note: "Devin as an AGENT over the Agent Client Protocol (`devin acp`, newline-delimited JSON-RPC on stdio) — not a model endpoint. The turn runs Devin's own harness: its system prompt, its tools, its workspace cwd, its session memory (resumed via session/load across requests). The client's system prompt, tool catalog and developer context are intentionally NOT forwarded; the agent answers the user's request under its own rules. Tool activity is progress narration, never client tool calls. Mode and permissions follow the agent's session mode (default accept-edits); session/request_permission is cancelled unless OPENCODEX_ACP_ALLOW_TOOLS=1 opts in. Requires the Devin CLI (`brew install --cask devin-cli` or the install script) and `devin auth login`; no credential is stored by opencodex. Subscription routing authorization flagged for maintainer review, same as claude-cli.",
   },
   {
-    // Google Antigravity as an ACP agent — same delegation contract as
-    // devin-acp, different binary and auth home. The ACP server is not on
-    // PATH: it is resolved from T3 Code's managed tools tree
-    // (~/.t3/tools/antigravity-acp/...) when present, and its Google sign-in
-    // state is reused from T3's provider home via GEMINI_HOME. Without T3 the
-    // binary uses its own ~/.gemini home and its own auth methods.
+    // The official Antigravity CLI over the Agent Client Protocol (`agy acp`), the owner-approved
+    // alternative to credential replay (#8480, plan 080). Like claude-cli it is keyless rather than
+    // `local`: traffic still reaches Google, through the CLI's own sign-in. One account (the CLI's),
+    // no rotation, local requests only, Gemini only, interactive use only; config validation and
+    // the adapter's policy gate enforce those. The existing google-antigravity provider is unchanged.
     id: "antigravity-acp",
-    label: "Google Antigravity (ACP agent)",
-    adapter: "acp",
-    // Identity URL only: ACP transport is stdio, nothing connects here.
-    baseUrl: "https://antigravity.google",
+    label: "Antigravity CLI (ACP, local)",
+    adapter: "agy-acp",
+    // Identity only: the transport is stdio and this URL is never fetched.
+    baseUrl: "https://antigravity.google/docs/cli/acp",
     authKind: "key",
     keyOptional: true,
-    preserveCustomDestination: true,
-    dashboardUrl: "https://antigravity.google",
-    defaultModel: "gemini-3.8-flash",
-    // Static roster seeded from the agent's live session catalog (T3 Code's
-    // provider cache). Model selection goes through session/set_config_option
-    // when the session advertises the "model" config option.
-    models: [
-      "gemini-3.8-flash",
-      "claude-sonnet-4-6",
-      "claude-opus-4-6-thinking",
-      "gpt-oss-120b-medium",
-    ],
+    dashboardUrl: "https://antigravity.google/docs/cli/acp",
+    defaultModel: AGY_ACP_DEFAULT_MODEL,
+    // Static seed; the ACP model options the CLI advertises at turn time decide what is accepted.
+    models: [...AGY_ACP_SEED_MODELS],
     liveModels: false,
-    modelInputModalities: {
-      "gemini-3.8-flash": ["text", "image"],
-      "claude-sonnet-4-6": ["text", "image"],
-      "claude-opus-4-6-thinking": ["text", "image"],
-      "gpt-oss-120b-medium": ["text"],
+    modelContextWindows: {
+      "gemini-3.8-flash": 1_048_576,
+      "gemini-4-neon": 1_048_576,
+      "gemini-4-carbon": 1_048_576,
+      "gemini-4-argon": 1_048_576,
+      "gemini-4-hydrogen": 1_048_576,
+      "gemini-3.7-flash": 1_048_576,
+      "gemini-pro-orchestrator-neon": 1_048_576,
+      "gemini-pro-orchestrator": 1_048_576,
+      "gemini-pro-orchestrator-argon": 1_048_576,
+      "claude-opus-5-5": 1_000_000,
+      "claude-sonnet-5-5": 1_000_000,
     },
-    note: "Google Antigravity as an AGENT over the Agent Client Protocol (`agy acp`, newline-delimited JSON-RPC on stdio) — not a model endpoint. Same delegation contract as devin-acp: the agent's own harness, tools and session memory answer the user's request; the client's system prompt, tool catalog and developer context are NOT forwarded, and agent tool activity is progress narration, never client tool calls. Binary resolution prefers the `agy` CLI on PATH (its built-in ACP server exposes the full Claude/GPT/Gemini catalog); T3 Code's managed `agy_acp_server.par` is not used because it exposes only Gemini models. The agent uses the CLI's own Google sign-in. Modes are the agent's own (default/auto_edit/yolo); session/request_permission is cancelled unless OPENCODEX_ACP_ALLOW_TOOLS=1 opts in. Subscription routing authorization flagged for maintainer review, same as claude-cli.",
+    // ACP prompts carry text only; client function tools are not offered to the model.
+    inputModalities: ["text"],
+    reasoningEfforts: ["low", "medium", "high", "xhigh", "max"],
+    note: "Drives the official Antigravity CLI (`agy acp`, 1.5.3 or newer) as a local child process over the Agent Client Protocol. The CLI owns its Google sign-in (`agy acp --login`); OpenCodex never reads or stores it, so no key or account belongs on this row. Google permits this only for interactive, user-directed use: OpenCodex refuses subagent, spawned-thread and Codex memory turns, combo members and decision calls, subagent-fallback routing and requests classified as remote from the observed connection. An undeclared loopback relay that forwards no recognized forwarding headers can appear local. On the public listener, declare a reverse proxy in dashboardTrustedProxy or keep this port out of the relay. OpenCodex serves Gemini and Claude models only. Use a Gemini API key or Vertex AI for programmatic or shared workloads. Each turn runs in an empty private workspace with `--sandbox`, every permission request is refused, and client tools are not offered; allow rules in your own agy settings still apply.",
   },
   {
     // OpenCode as an ACP agent — same delegation contract as devin-acp and
