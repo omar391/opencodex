@@ -35,6 +35,7 @@ export interface ProviderSettingsDraft {
   project: string;
   location: string;
   defaultModel: string;
+  codexDaybreakModel: string;
   authMode: string;
   apiKeyTransport: "x-api-key" | "bearer";
   note: string;
@@ -44,6 +45,8 @@ export interface ProviderSettingsDraft {
   preserveReasoningReplay: boolean;
   liveModels: boolean;
   subscriptionRetries: string;
+  subscriptionRetryHoldMs: string;
+  extendedOverloadWait: boolean;
   cursorHttpVersion: "http2" | "http1.1";
   pacingEnabled: boolean;
   keyPacing: ProviderSettingsKeyPacing;
@@ -159,6 +162,11 @@ function subscriptionRetries(item: WorkspaceItem): string {
   return String(policy.attempts - 1);
 }
 
+function subscriptionRetryHoldMs(item: WorkspaceItem): string {
+  const value = item.transientRetryOn5xx?.holdMaxMs;
+  return value === undefined ? "" : String(value);
+}
+
 export function providerSettingsDraftFromItem(item: WorkspaceItem): ProviderSettingsDraft {
   const liveModelDiscoverySupported = providerSupportsLiveModelDiscovery(item.name, item);
   return {
@@ -167,6 +175,7 @@ export function providerSettingsDraftFromItem(item: WorkspaceItem): ProviderSett
     project: item.project ?? "",
     location: item.location ?? "",
     defaultModel: item.defaultModel ?? "",
+    codexDaybreakModel: item.codexDaybreakModel ?? "",
     authMode: String(item.authMode ?? (item.keyOptional ? "local" : "key")),
     apiKeyTransport: item.apiKeyTransport ?? "x-api-key",
     note: item.note ?? "",
@@ -176,6 +185,8 @@ export function providerSettingsDraftFromItem(item: WorkspaceItem): ProviderSett
     preserveReasoningReplay: item.preserveResponsesReasoningContent === true,
     liveModels: liveModelDiscoverySupported ? item.liveModels !== false : false,
     subscriptionRetries: subscriptionRetries(item),
+    subscriptionRetryHoldMs: subscriptionRetryHoldMs(item),
+    extendedOverloadWait: Number(subscriptionRetries(item)) > 0 && item.transientRetryOn5xx?.overloadBackoff === "extended",
     cursorHttpVersion: effectiveCursorHttpVersion(item.upstreamHttpVersion),
     pacingEnabled: item.requestPacing?.enabled === true,
     keyPacing: {
@@ -316,13 +327,16 @@ export function providerSettingsFieldsDirty(draft: ProviderSettingsDraft, saved:
     || draft.baseUrl.trim() !== saved.baseUrl
     || (vertexSettings && (draft.project.trim() !== (saved.project ?? "") || draft.location.trim() !== (saved.location ?? "")))
     || draft.defaultModel.trim() !== (saved.defaultModel ?? "")
+    || (saved.name === "openai" && draft.codexDaybreakModel !== (saved.codexDaybreakModel ?? ""))
     || draft.authMode !== String(saved.authMode ?? (saved.keyOptional ? "local" : "key"))
     || (adapter === "anthropic" && draft.authMode === "key" && draft.apiKeyTransport !== (saved.apiKeyTransport ?? "x-api-key"))
     || draft.note.trim() !== (saved.note ?? "")
     || (adapter === "acp" && (draft.acpBinaryPath.trim() !== (saved.acpBinaryPath ?? "") || draft.acpAllowTools !== (saved.acpAllowTools ?? false)))
     || draft.allowPrivateNetwork !== (saved.allowPrivateNetwork ?? false)
     || draft.liveModels !== savedLiveModels
-    || (saved.name === "openai" && draft.subscriptionRetries !== subscriptionRetries(saved))
+    || (saved.name === "openai" && (draft.subscriptionRetries !== subscriptionRetries(saved)
+      || draft.subscriptionRetryHoldMs !== subscriptionRetryHoldMs(saved)
+      || (Number(draft.subscriptionRetries) > 0 && draft.extendedOverloadWait !== (saved.transientRetryOn5xx?.overloadBackoff === "extended"))))
     || (adapter === "cursor" && draft.cursorHttpVersion !== savedCursorHttpVersion);
 }
 
@@ -357,6 +371,9 @@ export function providerSettingsDeltaPatch(
   if (adapter !== baselineAdapter) patch.adapter = adapter;
   if (nextBaseUrl !== baseline.baseUrl.trim()) patch.baseUrl = nextBaseUrl;
   if (draft.defaultModel.trim() !== baseline.defaultModel.trim()) patch.defaultModel = draft.defaultModel.trim();
+  if (saved.name === "openai" && draft.codexDaybreakModel !== baseline.codexDaybreakModel) {
+    patch.codexDaybreakModel = draft.codexDaybreakModel || null;
+  }
   if (draft.authMode !== baseline.authMode) patch.authMode = draft.authMode;
   if (draft.note.trim() !== baseline.note.trim()) patch.note = draft.note.trim();
   if (adapter === "acp" && draft.acpBinaryPath.trim() !== baseline.acpBinaryPath.trim()) {
@@ -374,8 +391,26 @@ export function providerSettingsDeltaPatch(
   if (supportsReasoningReplay && draft.preserveReasoningReplay !== baseline.preserveReasoningReplay) {
     patch.preserveResponsesReasoningContent = draft.preserveReasoningReplay;
   }
-  if (saved.name === "openai" && draft.subscriptionRetries !== baseline.subscriptionRetries) {
-    patch.transientRetryOn5xx = draft.subscriptionRetries === "" ? null : { attempts: Number(draft.subscriptionRetries) + 1 };
+  const countChanged = draft.subscriptionRetries !== baseline.subscriptionRetries;
+  const waitChanged = draft.extendedOverloadWait !== baseline.extendedOverloadWait;
+  const holdChanged = draft.subscriptionRetryHoldMs !== baseline.subscriptionRetryHoldMs;
+  const retries = countChanged ? draft.subscriptionRetries : subscriptionRetries(saved);
+  if (saved.name === "openai" && (countChanged || holdChanged || (waitChanged && Number(retries) > 0))) {
+    if (countChanged && retries === "") {
+      patch.transientRetryOn5xx = null;
+    } else {
+      const retryPolicy = { ...(saved.transientRetryOn5xx ?? {}) };
+      if (countChanged) retryPolicy.attempts = Number(retries) + 1;
+      if (holdChanged) {
+        delete retryPolicy.holdMaxMs;
+        if (draft.subscriptionRetryHoldMs !== "") retryPolicy.holdMaxMs = Number(draft.subscriptionRetryHoldMs);
+      }
+      if (waitChanged || (countChanged && Number(retries) === 0)) {
+        delete retryPolicy.overloadBackoff;
+        if (Number(retries) > 0 && draft.extendedOverloadWait) retryPolicy.overloadBackoff = "extended";
+      }
+      patch.transientRetryOn5xx = retryPolicy;
+    }
   }
   if (adapter === "cursor" && draft.cursorHttpVersion !== baseline.cursorHttpVersion) {
     patch.upstreamHttpVersion = draft.cursorHttpVersion === "http1.1" ? "http1.1" : null;
@@ -410,6 +445,7 @@ export function rebaseProviderSettingsDraft(
     project: pick("project"),
     location: pick("location"),
     defaultModel: pick("defaultModel"),
+    codexDaybreakModel: pick("codexDaybreakModel"),
     authMode: pick("authMode"),
     apiKeyTransport: pick("apiKeyTransport"),
     note: pick("note"),
@@ -419,6 +455,8 @@ export function rebaseProviderSettingsDraft(
     preserveReasoningReplay: pick("preserveReasoningReplay"),
     liveModels: pick("liveModels"),
     subscriptionRetries: pick("subscriptionRetries"),
+    subscriptionRetryHoldMs: pick("subscriptionRetryHoldMs"),
+    extendedOverloadWait: pick("extendedOverloadWait"),
     cursorHttpVersion: pick("cursorHttpVersion"),
     pacingEnabled: pick("pacingEnabled"),
     keyPacing: pick("keyPacing"),
