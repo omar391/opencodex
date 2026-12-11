@@ -13,7 +13,7 @@
 import { DESKTOP_ACQUIRE_LIMITS, DESKTOP_UPDATE_FEED_URL } from "./trust";
 import { DesktopAcquireError, type AcquireTimers } from "./acquire";
 import { compareToInstalled, DesktopUpdateRefusal, parseDesktopFeed, parseSha256Sidecar, SHA256_SIDECAR_MAX_BYTES, verifyDesktopPayload, verifySha256 } from "./release";
-import { settleRuntime, type RuntimeCapture, type RuntimeOutcome, type RuntimeReplaceDeps } from "./runtime";
+import { settleRuntime, type RuntimeCapture, type RuntimeOutcome, type RuntimeReplaceDeps, type SettleInput } from "./runtime";
 import { desktopUpdateCommand, installOcx, type HeadlessInstall, type WindowsDesktopInstall } from "./install";
 import { msiApplier, type MsiApplierDeps } from "./msi-apply";
 import type { Capability, InstallerView, PayloadApplier, PendingRecovery, RecoveryResult } from "./apply";
@@ -145,7 +145,11 @@ export function headlessEarlyResult(outcome: "usage" | "unsupported-installation
     artifact: null, capability: null, pendingRecovery: null, runtime: null, installer: null, backup: null, reason: null, message, ...fields };
 }
 
-export async function runHeadlessDesktopUpdate(options: { check: boolean }, deps: HeadlessDeps): Promise<HeadlessResult> {
+/**
+ * expectedVersion (`--version`, #9395): the only published version this run may act on. A Home updating a linked
+ * Child passes its own version, so a release published between its check and its apply installs nothing.
+ */
+export async function runHeadlessDesktopUpdate(options: { check: boolean; expectedVersion?: string }, deps: HeadlessDeps): Promise<HeadlessResult> {
   const installed = deps.currentVersion;
   const applier = deps.applier ?? defaultApplier(deps);
   const target = applier.target;
@@ -202,6 +206,14 @@ export async function runHeadlessDesktopUpdate(options: { check: boolean }, deps
   } catch (error) {
     return failure(error, null);
   }
+  // An install already at the pinned version has nothing to take from a newer feed: it is up to date against the pin,
+  // and the not-newer branch below still reports an old runtime that is serving.
+  const atPin = options.expectedVersion !== undefined && installed === options.expectedVersion;
+  if (options.expectedVersion !== undefined && candidate.version !== options.expectedVersion && !atPin) {
+    return finish({ outcome: "refused", exitCode: HEADLESS_EXIT.unchanged, targetVersion: candidate.version, reason: "version_mismatch",
+      message: `The published OpenCodex Desktop is ${candidate.version}, not the requested ${options.expectedVersion}; nothing was changed.` });
+  }
+  if (atPin) candidate = { ...candidate, version: installed };
   const relation = compareToInstalled(installed, candidate.version);
 
   // 2. Nothing newer: an earlier install may still have an old runtime serving.
@@ -214,9 +226,7 @@ export async function runHeadlessDesktopUpdate(options: { check: boolean }, deps
     // Only this home's attested runtime, older than this installation, is one an install left behind.
     const stale = live?.source === "runtime" && live.version !== undefined
       && computeVersionSkew(installed, live.version).relation === "cli-newer";
-    // On POSIX a path names whatever bytes an earlier install put there, so a runtime this run did
-    // not bind before replacing files is reported with its owner's command, never restarted.
-    if (check || !stale || applier.runtimeHandoff === "report" || pathStyle === "posix") {
+    if (check || !stale || applier.runtimeHandoff === "report") {
       return finish({
         outcome: stale ? "old-runtime-serving" : "up-to-date",
         exitCode: stale ? HEADLESS_EXIT.runtimeStale : HEADLESS_EXIT.ok,
@@ -227,7 +237,18 @@ export async function runHeadlessDesktopUpdate(options: { check: boolean }, deps
       });
     }
     deps.log(`OpenCodex Desktop ${installed} is installed, but the running proxy serves ${live!.version}; replacing it.`);
-    const settled = await settleRuntime({ installedExe: ocx, targetVersion: installed, deadlineAt: runtimeDeadline(), wasRunning: true, expectedPort: live!.port, pathStyle }, deps.runtime);
+    // On POSIX a path names whatever bytes an install put there, so the runtime an earlier install left
+    // behind is bound now (its image, start time and runtime record) and acted on only through that binding.
+    // Without it every later run exited 2 while the old runtime kept the port (fleet, 2026-12-10).
+    let binding: Pick<SettleInput, "preverified" | "requirePreverified"> = {};
+    if (pathStyle === "posix") {
+      let capture: RuntimeCapture | null = null;
+      if (live!.pid !== null && deps.runtime.capture) {
+        try { capture = await deps.runtime.capture({ ...live!, pid: live!.pid }, ocx); } catch { capture = null; }
+      }
+      binding = { preverified: capture, requirePreverified: true };
+    }
+    const settled = await settleRuntime({ installedExe: ocx, targetVersion: installed, deadlineAt: runtimeDeadline(), wasRunning: true, expectedPort: live!.port, pathStyle, ...binding }, deps.runtime);
     return fromRuntime(settled, installed, null, null, "runtime-replaced");
   }
 
