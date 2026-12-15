@@ -53,8 +53,9 @@ import {
   hasKeyPoolFailover,
   rotateProviderTransportOn401,
   rateLimitRetryDelayMs,
-  rotateProviderTransportOn429, rotateProviderTransportOnConcurrentLimit,
+  rotateProviderTransportOn429, rotateProviderTransportOnConcurrentLimit, rotateProviderTransportOnMistralKeyScope,
 } from "../../providers/key-failover";
+import { applyMistralKeyScopeComboFailure, mistralKeyScopeRefusalResponse } from "../../providers/mistral-key-scope-refusal";
 import {
   fetchWithTransientRetry,
   fetchWithResetRetry,
@@ -1312,9 +1313,10 @@ export async function prepareAdapterExchange(
         if (!peeked || options.abortSignal?.aborted) { cleanupUpstreamAbort(); upstream.abort(); return clientCancelledResponse(); }
         upstreamResponse = peeked.response;
         if (route.provider.apiKey) triedKeyPoolKeys.add(route.provider.apiKey);
-        const keyOpts = { retryAfter: upstreamResponse.headers.get("retry-after"), now: Date.now(), attemptedKey: route.provider.apiKey, promptCacheKey: parsed.options.promptCacheKey };
+        const keyOpts = { retryAfter: upstreamResponse.headers.get("retry-after"), now: Date.now(), attemptedKey: route.provider.apiKey, promptCacheKey: parsed.options.promptCacheKey, excludedKeys: triedKeyPoolKeys };
         const rotated = upstreamResponse.status === 403
           ? rotateProviderTransportOnConcurrentLimit(config, route.providerName, route.provider, 403, peeked.text, keyOpts)
+            ?? rotateProviderTransportOnMistralKeyScope(config, route.providerName, route.provider, 403, peeked.text, keyOpts)
           : rotateProviderTransportOn429(config, route.providerName, route.provider, {
             ...keyOpts, quotaResetAt: peeked.at, quotaExhausted: peeked.quotaExhausted, errorBody: peeked.text,
           });
@@ -1569,19 +1571,7 @@ export async function prepareAdapterExchange(
         const refusal = await readQuotaRefusal(upstreamResponse, options.abortSignal).catch(() => undefined);
         if (!refusal) { cleanupUpstreamAbort(); upstream.abort(); return clientCancelledResponse(); }
         upstreamResponse = refusal.response;
-        // Intersection with the shared request budget. This arm re-sends through
-        // rebuildAndRefetch, so the roster cap alone would let one request walk the roster on
-        // an allowance the rest of the request cannot see. A refusal ends the ladder with the
-        // real 429 already in hand, which is the decided exhaustion contract.
-        //
-        // Who settles this reservation depends on who dispatches the replay (#4709). An
-        // adapter that owns its ladder -- Kiro's reset loop, Cursor's transport loop --
-        // reserves once per physical send and would charge the same replay again; the helper
-        // path reports it again through `onSendsConsumed`. Both turned one physical send into
-        // two charges, and once the allowance was spent, into a synthetic error in place of
-        // the 429 this hop was recovering from. The wire protocol is resolved from the
-        // provider and model, not from the account, so an account rotation cannot move the
-        // replay between these two shapes.
+        // Same hop budget as the Kiro arm. Keep this 429 until the replacement send is admitted.
         const adapterOwnsDispatch = transportState.activeAdapter.fetchResponse !== undefined;
         const hop = reserveCredentialHop(
           "auth-recovery",
@@ -1605,13 +1595,19 @@ export async function prepareAdapterExchange(
           hop.permit?.release();
           break;
         }
-        try { void upstreamResponse.body?.cancel().catch(() => {}); } catch { /* already consumed/closed */ }
+        const failedResponse = upstreamResponse;
+        const refusedLabel = logCtx.accountLogLabel;
+        const refusedAccountId = transportState.genericFailoverAccountId;
+        const restoreRefusedIdentity = () => {
+          if (refusedLabel === undefined) delete logCtx.accountLogLabel;
+          else logCtx.accountLogLabel = refusedLabel;
+          transportState.genericFailoverAccountId = refusedAccountId;
+        };
         try {
           // The FULL snapshot, not just the bearer: Antigravity pairs an account-matched
           // projectId with its token and Kiro carries routing metadata, so a token-only swap
           // would mix one account's credential with another's routing data.
           const snapshot = await failoverAccountSnapshot(route.providerName, nextAccountId);
-            transportState.genericFailovers += 1;
           if (!await applyFailoverSnapshot(snapshot)) {
             hop.permit?.release();
             break;
@@ -1642,16 +1638,24 @@ export async function prepareAdapterExchange(
             // exhausted request and stops sending on.
             result = await rebuildAndRefetch("oauth-account-429", () => {
               if (!adapterOwnsDispatch && hop.permit?.use() === false) throw new SendBudgetExhaustedError();
-            });
+            }, failedResponse);
           } finally {
             sendBudgetState.pendingHopPermit = undefined;
           }
           if ("failed" in result) {
             // A no-op if the boundary was reached; a refund if the rebuild died before it.
             hop.permit?.release();
-            return result.failed;
+            if (result.failed !== failedResponse) {
+              try { void failedResponse.body?.cancel().catch(() => {}); } catch { /* already consumed/closed */ }
+              return result.failed;
+            }
+            // The snapshot already named the rotated account. This 429 was still the refused account's.
+            restoreRefusedIdentity();
+            break;
           }
-         upstreamResponse = result;
+          transportState.genericFailovers += 1;
+          try { void failedResponse.body?.cancel().catch(() => {}); } catch { /* already consumed/closed */ }
+          upstreamResponse = result;
           // The hop's permit is already settled by the dispatch boundary above; continuing
           // only skips the remaining arms, it does not abandon a reservation. A replacement's
           // surviving 502/503/504 re-enters recovery so the one-hop fault rotation can run.
@@ -1662,17 +1666,14 @@ export async function prepareAdapterExchange(
           const scopeRefusal = unwrapUpstreamRetryEvidenceError(err);
           if (!options.abortSignal?.aborted && scopeRefusal instanceof AdmissionModelDeniedError) {
             hop.permit?.release();
+            try { void failedResponse.body?.cancel().catch(() => {}); } catch { /* already consumed/closed */ }
             cleanupUpstreamAbort();
             upstream.abort();
             releaseCodexAuthContextProbeLease(admissionState.authCtx);
             return admissionModelDeniedResponse(projectAdmissionModelDeniedLog(scopeRefusal, logCtx));
           }
-         // A throw before the send — snapshot fetch, credential application, adapter
-          // resolution — must hand the reservation back. Without this the ladder charges the
-          // request for a send it never made, and a later recovery in the same request is
-          // refused on an allowance nothing spent. release() is idempotent and a no-op once
-          // used, so a throw from the rebuild keeps its charge.
           hop.permit?.release();
+          restoreRefusedIdentity();
           break;
         }
       }
@@ -1878,6 +1879,8 @@ export async function prepareAdapterExchange(
         // The combo's abort-aware bounded reader owns the single response.body access.
         const failure = await consumeComboFailure(upstreamResponse, options.abortSignal, Date.now(), logCtx, !isProxyError(upstreamResponse), grokOAuth)
           .finally(cleanupUpstreamAbort);
+        const scoped = applyMistralKeyScopeComboFailure(route.provider, failure, logCtx);
+        if (scoped) failure.response = carryPolicyCandidateRefusal(upstreamResponse, scoped);
         options.onConsumedComboFailure?.(failure);
         return failure.response;
       }
@@ -1897,6 +1900,8 @@ export async function prepareAdapterExchange(
       }
       const refusal = projectResponsesUpstreamRefusal(upstreamResponse, errorText, grokOAuth ? logCtx : undefined);
       if (refusal) return refusal;
+      const mistralScopeRefusal = mistralKeyScopeRefusalResponse(route.provider, upstreamResponse.status, errorText, logCtx);
+      if (mistralScopeRefusal) return carryPolicyCandidateRefusal(upstreamResponse, carryReplayRefusal(upstreamResponse, mistralScopeRefusal.response));
       // The provider's own body (not a proxy-normalized one) may name its closed error class (#8446).
       if (!isProxyError(upstreamResponse)) recordUpstreamProviderErrorDetail(logCtx, upstreamResponse.status, errorText, upstreamResponse);
       if (upstreamResponse.status === 413) {
