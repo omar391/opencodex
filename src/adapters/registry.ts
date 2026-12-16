@@ -13,6 +13,7 @@ import { createQoderAdapter } from "./qoder/adapter";
 import { createStepCliAdapter } from "./step-cli/adapter";
 import { createCommandCodeAdapter } from "./command-code";
 import { createCursorAdapter } from "./cursor";
+import { createCursorAcpAdapter } from "./cursor-acp/adapter";
 import { createDevinAdapter } from "./devin";
 import { createGoogleAdapter } from "./google";
 import { createKiroAdapter } from "./kiro";
@@ -54,6 +55,7 @@ export type AdapterWire =
   | "google"
   | "kiro"
   | "cursor"
+  | "cursor-acp"
   | "devin"
   | "zed"
   | "agy-acp"
@@ -146,6 +148,13 @@ export const ADAPTER_REGISTRY = {
     wire: "cursor",
     mutation: "codex-owned-with-gated-native-fallback",
     create: (provider: OcxProviderConfig, _context: AdapterFactoryContext) => createCursorAdapter(provider),
+  },
+  "cursor-acp": {
+    // The official Cursor CLI over the Agent Client Protocol (`cursor-agent --disable-auto-update acp`),
+    // keeping the existing Connect/protobuf `cursor` adapter intact.
+    wire: "cursor-acp",
+    mutation: "codex-owned",
+    create: (provider: OcxProviderConfig, _context: AdapterFactoryContext) => createCursorAcpAdapter(provider),
   },
   devin: {
     wire: "devin",

@@ -30,6 +30,7 @@ import {
 import { QODER_CN_MODELS, QODER_GLOBAL_MODELS, QODER_REASONING_EFFORTS } from "../qoder-models";
 import type { ProviderRegistryEntry } from "./types";
 import { AGY_ACP_DEFAULT_MODEL, AGY_ACP_SEED_MODELS } from "./agy-acp-models";
+import { CURSOR_ACP_REGISTRY_ENTRY } from "./cursor-acp-models";
 import {
   ZAI_GLM_53_MODELS,
   ZAI_GLM_53_CONTRACT_MODELS,
@@ -2105,4 +2106,5 @@ export const PROVIDER_REGISTRY_EXTENDED: readonly ProviderRegistryEntry[] = [
     },
     note: "OpenCode as an AGENT over the Agent Client Protocol (`opencode acp`, newline-delimited JSON-RPC on stdio) — not a model endpoint. Same delegation contract as devin-acp: the agent's own harness, tools and session memory answer the user's request; the client's system prompt, tool catalog and developer context are NOT forwarded, and agent tool activity is progress narration, never client tool calls. Binary resolves on PATH (`opencode`); the agent uses the CLI's own provider auth (`opencode auth login`). session/request_permission is cancelled unless OPENCODEX_ACP_ALLOW_TOOLS=1 or the provider's Allow tools setting opts in. The model roster is a seed — opencode's real catalog comes from the user's own opencode config.",
   },
+  CURSOR_ACP_REGISTRY_ENTRY,
 ];
