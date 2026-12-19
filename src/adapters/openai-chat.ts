@@ -17,7 +17,7 @@ import { openRouterProviderPayload, resolveOpenRouterRouting } from "../provider
 import { resolveVercelGatewayRouting, vercelGatewayProviderPayload } from "../providers/vercel-gateway-routing";
 import { fastPolicyForModel } from "../providers/service-tier";
 import { applyGithubCopilotContextTier } from "../providers/github-copilot-context";
-import { createAdapterTierMetadata, decideTier, emittedFastWire, type AdapterTierMetadata } from "../providers/fastwire";
+import { captureServiceTier, createAdapterTierMetadata, decideTier, emittedFastWire, type AdapterTierMetadata } from "../providers/fastwire";
 import {
   isTranslatorBudgetExceededError,
   retainTranslatedEventBatch,
@@ -55,6 +55,7 @@ import { freeformToolsByWireName, type FreeformToolIdentity, reconcileStructured
 import { StandaloneBareToolCallBuffer, reconcileStandaloneBareToolCallEvents } from "./openai-chat/standalone-bare-tool-calls";
 import { COMPLETED_TOOL_BLOCKS_PROTOCOL, completedToolBlocksEnabled, completedToolPrefix, observeCompletedToolBlock, type PendingChatToolCall } from "./openai-chat/completed-tool-blocks";
 import { isAmpersandModel } from "../providers/ampersand";
+import { observeChatResponseFacts, observeChatResponseProvider } from "./openai-chat/response-facts";
 
 export { stripBracketedModelSuffix } from "./openai-chat/wire";
 export { buildOpenAIChatPassthroughRequest } from "./openai-chat/passthrough";
@@ -237,11 +238,12 @@ export function createOpenAIChatAdapter(provider: OcxProviderConfig): ProviderAd
         }
         if (parsed.stream) body.stream_options = { include_usage: true };
         applyChatDestinationPolicy(body, provider);
-        const bodyJson = JSON.stringify(applyGithubCopilotContextTier(body, provider, parsed.modelId, incoming?.providerName));
+        const wireBody = applyGithubCopilotContextTier(body, provider, parsed.modelId, incoming?.providerName);
+        const bodyJson = JSON.stringify(wireBody);
         const tierLog = createAdapterTierMetadata(
           parsed.options.tierObservation,
           parsed.options.tierDecision,
-          ...emittedFastWire(parsed, body),
+          ...emittedFastWire(parsed, wireBody),
         );
         if (isDebugEnabled()) {
           let host = "upstream";
@@ -262,6 +264,7 @@ export function createOpenAIChatAdapter(provider: OcxProviderConfig): ProviderAd
           method: "POST",
           headers,
           body: bodyJson,
+          outboundServiceTier: captureServiceTier(bodyJson, wireBody),
           ...(reasoningLog ? { reasoningLog } : {}),
           ...(tierLog ? { tierLog } : {}),
         };
@@ -391,9 +394,7 @@ export function createOpenAIChatAdapter(provider: OcxProviderConfig): ProviderAd
         }
         if (parsed === null || typeof parsed !== "object" || Array.isArray(parsed)) return "continue";
         const chunk = parsed as Record<string, unknown>;
-        if (Object.hasOwn(chunk, "service_tier")) {
-          tierMetadata?.observeResponseServiceTier(chunk.service_tier);
-        }
+        observeChatResponseFacts(tierMetadata, chunk);
 
         if (chunk.usage) pendingUsage = usageFromOpenAIChat(chunk.usage as Record<string, unknown>);
 
@@ -701,13 +702,12 @@ export function createOpenAIChatAdapter(provider: OcxProviderConfig): ProviderAd
         throw new Error("upstream response was not a JSON object");
       }
       const json = parsed as Record<string, unknown>;
-      if (Object.hasOwn(json, "service_tier")) {
-        tierMetadata?.observeResponseServiceTier(json.service_tier);
-      }
+      observeChatResponseFacts(tierMetadata, json);
       const responseBytes = Buffer.byteLength(JSON.stringify(json), "utf8");
       budget.chargeRetained(responseBytes, { kind: "retained_collectors" });
       try {
         const payload = unwrapChatCompletionPayload(json);
+        if (payload !== json) observeChatResponseProvider(tierMetadata, payload);
         const usage = usageFromOpenAIChat(payload.usage as Record<string, unknown> | undefined);
         const error = payload.error ?? payload.last_error;
         if (json.success === false && error === undefined) {
