@@ -172,9 +172,10 @@ contract errors keep their non-retryable headers. Direct config-file edits requi
 
 Native ChatGPT Responses and compact HTTP requests whose serialized JSON strings are at least
 1 MiB in UTF-8 use byte-buffer uploads to avoid Bun resetting a large string upload before response
-headers arrive. This preserves the request
-contents and does not enable automatic retries. A genuine connection reset still follows the
-replay-refusal policy above.
+headers arrive. The built-in Bun HTTP executor also encodes any other destination's string body as
+UTF-8 bytes immediately before calling fetch, covering custom providers such as `openai-chat` at
+any body size. This preserves the request contents and does not enable automatic retries. A
+genuine connection reset still follows the replay-refusal policy above.
 
 A native Responses provider can opt into replacing that send with
 [`retryOnReset`](/reference/configuration/providers/#provider-entries-ocxproviderconfig). The same grant covers the
@@ -622,15 +623,20 @@ There is no dashboard control for this yet; set it in `config.json` or with
 
 ## Catalog auto-refresh (`catalogAutoRefresh`)
 
-Enabled by default when OpenCodex manages your local Codex client or runs as a hub:
-the section or `enabled` may be absent. Refresh runs every 60 minutes, with one initial refresh
-about three minutes after startup. A hub without a managed local client discovers native models
-using its stored ChatGPT Pool accounts, without reading the host's native Codex login, probing
-its runtime, or writing its local client catalog/config by default. Explicit `"enabled": true`
-keeps the existing local catalog convergence after discovery. Hub catalog downloads include discovered
-models without writing the host catalog, so connected clients receive them on their next sync. Other instances with the Codex integration
-turned off, or instances beside another live proxy, retain opt-in refresh (`"enabled": true`)
-without reading Codex sources.
+Provider model discovery is enabled by default when OpenCodex manages your local Codex client,
+runs as a hub, or is a standalone instance whose Codex integration is turned off. The section or
+`enabled` may be absent. Refresh runs every 60 minutes, with one initial refresh about three minutes
+after startup. A standalone instance in that last group refreshes its OpenCodex provider roster
+through the same path as `/api/models`. It never starts Codex or refreshes a Codex sign-in, and it
+never writes to or creates `CODEX_HOME`. When a combo needs native models, it can read existing model
+metadata from `CODEX_HOME` and check which stored Codex account a cached model list belongs to.
+Explicit `"enabled": true` updates the local Codex catalog as well.
+A hub without a managed local client discovers native models using
+its stored ChatGPT Pool accounts, without reading the host's native Codex login, probing its runtime,
+or writing its local client catalog/config by default. Hub catalog downloads include discovered models
+without writing the host catalog, so connected clients receive them on their next sync. When their
+Codex integration is off, instances beside another live proxy and connected clients do nothing unless
+you set `"enabled": true`.
 
 Catalog downloads still require an existing persisted catalog; without one, the endpoint returns 404. Automatic discovery does not bootstrap a complete client catalog.
 
@@ -660,7 +666,13 @@ Codex app-servers are running, the proxy logs a restart hint and records `reload
 in its auto-refresh status. Run `ocx sync --restart-codex` when ready to restart those sessions.
 Automatic refresh never restarts them.
 
-When a background refresh changes the served set, OpenCodex also updates client integrations
+Only a background refresh that updates the local Codex catalog also updates client integrations. With
+the Codex integration turned off, the default refresh of a standalone instance or a hub leaves client
+settings as they are. To update them, run `ocx system sync` while the proxy is running. It updates
+every client whose integration is turned on and leaves Codex files unchanged. You can also set
+`"enabled": true`.
+
+When such a refresh changes the served set, OpenCodex also updates client integrations
 it has already written: an existing Grok Build block, the Claude Desktop gateway profile it
 applied (only while that profile is still selected and unedited, keeping its static, hybrid or
 discovery mode), and the owned blocks of file integrations such as OpenCode, Kilo, Pi, omo and
@@ -787,6 +799,7 @@ modes, the preview, and the per-request trace.
 | Key | Type | Default | Description |
 | --- | --- | --- | --- |
 | `protocols.unrepresentable?` | `"legacy" \| "reject"` | `"legacy"` | `legacy` sends a request whose path drops a feature and records the loss in the trace. `reject` refuses it with HTTP 400 before any send, naming only the feature keys. |
+| `protocols.forcedToolChoice?` | `"refuse" \| "auto"` | not set | For Claude models that reject a forced `tool_choice`, when the choice forces a tool the client runs. `refuse` answers HTTP 400 before any send; `auto` sends `auto` instead and records it in the trace. Not set refuses, except for OpenCode 1.x. See [Forced tool choice on Claude models](/guides/protocol-paths/#forced-tool-choice-on-claude-models). |
 | `protocols.rollout.nativeChatCombos?` | `boolean` | `false` | Send an eligible Chat candidate inside a combo natively from its own copy of the client body. |
 | `protocols.rollout.managedMessagesNative?` | `boolean` | `false` | Send Messages natively to an eligible direct Anthropic provider or a key-auth Anthropic-compatible or first-party Anthropic child in a strict failover combo without a default effort. Other combo strategies, policy routes and bridge-only rewrites retain the bridge. |
 | `protocols.rollout.managedMessagesNativeOAuth?` | `boolean` | `false` | Native Messages for the `anthropic` OAuth provider on `api.anthropic.com`, including stored account pools. Requires `managedMessagesNative`. For the settled `anthropic` provider, an enabled pool supplies true for absent native flags when `anthropicAccountPool.nativeMessages` is absent or true. Explicit false/malformed flags and a false/malformed pool preference remain off. Other providers and pool-off keep explicit rollout behavior. Eligible pooled requests retain shared selection, affinity and bounded pre-output recovery. Recognized JSON-string `metadata.user_id` account UUIDs are aligned with the serving OAuth credential; device and session fields are preserved. |
@@ -808,7 +821,7 @@ flags stay off. Validated writes reject malformed input.
 ```
 
 `ocx api policy` shows the resolved values and changes them through the running proxy
-(`--unrepresentable <legacy|reject>`, `--rollout <switch>=<on|off>`, `--messages <on|off>` for
+(`--unrepresentable <legacy|reject>`, `--forced-tool-choice <default|refuse|auto>`, `--rollout <switch>=<on|off>`, `--messages <on|off>` for
 [`apiSurfaces`](#api-surfaces-apisurfaces)). It writes only when a setting flag is given. The
 dashboard's API page and `PATCH /api/protocols/settings` use the same validation.
 
@@ -829,7 +842,7 @@ These settings govern `/v1/messages`, `/v1/messages/count_tokens`, the `ocx clau
 | `claudeCode.classifierEffort?` | `"none" \| "minimal" \| "low" \| "medium" \| "high" \| "xhigh" \| "max"` | unset | Optional thinking/reasoning effort override for Stage-2 / default classifier turns. `"none"` disables thinking; other levels set `output_config.effort`. Never inherited by Stage 1. |
 | `claudeCode.classifierStage1Effort?` | `"none" \| "minimal" \| "low" \| "medium" \| "high" \| "xhigh" \| "max"` | unset | Optional thinking/reasoning effort override for Stage-1 fast-screen classifier turns only. |
 | `claudeCode.desktopModelVisibility?` | `{ mode: "include" \| "exclude"; routes: string[] }` | unset | Which `provider/model` routes the Claude Desktop gateway list carries. `include` lists only `routes` (new models stay hidden); `exclude` lists all but `routes` (new models appear). Unset lists every available model. If the selection leaves no available models, the writer falls back to every available model, including normally hidden routes; update the selection to narrow it again. Affects only Claude Desktop's static and hybrid lists; set it from **Connect → Claude Desktop**. |
-| `claudeCode.subagentEffort?` | `"low" \| "medium" \| "high" \| "xhigh" \| "max"` | inherit | Effort written to generated `~/.claude/agents/ocx-*.md`; separate from Codex guidance and proxy caps. Restart through `ocx claude` to regenerate. |
+| `claudeCode.subagentEffort?` | `"low" \| "medium" \| "high" \| "xhigh" \| "max" \| "persistent"` | inherit | Effort written to generated `~/.claude/agents/ocx-*.md`; separate from Codex guidance and proxy caps. `persistent` selects Codex Persistent on routes that support it and the top standard effort elsewhere; it is written only to the proxy directive because Claude Code has no such level. Native Claude subagents using Anthropic passthrough retain the client’s thinking settings instead of this fallback. Restart through `ocx claude` to regenerate. |
 
 The compatibility policy applies to Claude Code, Desktop and other clients using translated
 Messages, including `?beta=true` and non-streaming requests. Every translated target uses the
@@ -1246,7 +1259,7 @@ RunTurn adapters also use the configured search sidecar. Search turns preserve p
 | --- | --- | --- | --- |
 | `enabled?` | `boolean` | on when usable | Master switch. When false, OpenCodex stops intercepting `web_search` AND the Codex integration writes `web_search = "disabled"` into `~/.codex/config.toml`. |
 | `backend?` | `"openai" \| "anthropic" \| "xai" \| "gemini" \| "exa"` | `openai` | Explicit wins; unset always resolves to `openai`. `anthropic` and `xai` run only when explicitly configured; `gemini` and `exa` remain reserved until their executors ship. |
-| `model?` | `string` | backend-dependent | `gpt-5.6-luna` for OpenAI, `claude-sonnet-5` for Anthropic, or `grok-4.6` for xAI. Legacy explicit `gpt-5.4-mini` migrates on start. |
+| `model?` | `string` | backend-dependent | `gpt-6-luna` for OpenAI, `claude-sonnet-5` for Anthropic, or `grok-4.6` for xAI. Legacy explicit `gpt-5.4-mini` migrates on start. |
 | `exaApiKey?` | `string` | none | Operator key for the `exa` backend. Write-only: management reads never return the stored value. |
 | `xSearch?` | `object` | omitted | xAI-only opt-in for hosted `x_search`: `enabled`, mutually exclusive `allowedXHandles` / `excludedXHandles` arrays (maximum 20), and ISO `fromDate` / `toDate` (`YYYY-MM-DD`). |
 | `reasoning?` | `string` | `low` | Sidecar effort. `minimal` is rejected with web search. |
@@ -1274,7 +1287,7 @@ an inactivity guard, not a total generation deadline.
 | --- | --- | --- | --- |
 | `enabled?` | `boolean` | on when usable | Master image-description switch. |
 | `backend?` | `"openai" \| "anthropic"` | auto | Explicit wins; unset prefers a usable stored Anthropic OAuth credential, else `openai`. |
-| `model?` | `string` | backend-dependent | `gpt-5.6-luna` for OpenAI or `claude-sonnet-5` for Anthropic. |
+| `model?` | `string` | backend-dependent | `gpt-6-luna` for OpenAI or `claude-sonnet-5` for Anthropic. |
 | `maxDescriptionsPerTurn?` | `number` | `8` | New description cache misses admitted per main turn. `0` disables calls; invalid values use default. |
 | `timeoutMs?` | `number` | `45000` | Sidecar fetch timeout. Integer 1–2147483647. |
 

@@ -346,13 +346,13 @@ export const CAPABILITIES: readonly Capability[] = [
   },
   {
     command: ["account","history"],
-    summary: "Cached quota observations for one stored Codex pool account.",
-    routes: [{"method":"GET","path":"/api/codex-auth/quota/history"}],
-    flags: [{"name":"--json","value":"boolean","summary":"Emit the bounded observation history."},{"name":"--limit","value":"number","summary":"Return the newest 1 to 200 observations."}],
+    summary: "Cached quota observations for one stored Codex pool account or the read-only pool-window diagnostic.",
+    routes: [{"method":"GET","path":"/api/codex-auth/quota/history"},{"method":"GET","path":"/api/codex-auth/quota/pool-windows"}],
+    flags: [{"name":"--json","value":"boolean","summary":"Emit the bounded observation history or pool-window diagnostic."},{"name":"--limit","value":"number","summary":"Return the newest 1 to 200 observations."},{"name":"--pool-windows","value":"boolean","summary":"Read the cached pool-wide five-hour window diagnostic without an account id."}],
     mutates: false,
     json: "payload",
-    details: ["Use account history openai <pool-account-id>. Reads cached observations only; no refresh or warmup. Native main is not included."],
-    usage: "ocx account history openai <pool-account-id> [--limit <1-200>] [--json]",
+    details: ["Use account history openai <pool-account-id> for one account, or account history openai --pool-windows for the pool diagnostic. Reads cached observations only; no refresh, warmup, timer or synthetic activation. Native main is not included.","The pool diagnostic uses fresh current-generation shared five-hour windows with known weekly headroom, reports stale, missing, weekly-blocked and unknown rows separately, and labels the spacing target hypothetical without proposing an activation time."],
+    usage: "ocx account history openai <pool-account-id> [--limit <1-200>] [--json] | ocx account history openai --pool-windows [--json]",
   },
   {
     command: ["account","main","reauth"],
@@ -459,7 +459,7 @@ export const CAPABILITIES: readonly Capability[] = [
     mutates: true,
     json: "envelope",
     details: ["A bare invocation reads and never writes.","The APPLIED value is echoed, not the requested one, so a server-side normalization stays visible.","Values are not re-validated in the CLI: the server owns the strategy names and the 1-100 sticky bound.","One route answers for every pool kind and declares which fields that kind honours in `supported`, so an unsupported field is a stated null rather than an absence. `anthropic` alone carries `quotaWindow`. Generic-provider settings steer selection only while `pool.kernel` is on. The legacy per-pool paths still work and are unchanged."],
-    usage: "ocx account strategy <provider> [quota|round-robin|fill-first|reset-near-weighted|least-loaded|reset-first] [--json]",
+    usage: "ocx account strategy <provider> [quota|round-robin|fill-first|reset-near-weighted|least-loaded|reset-first|preserve-long-quota] [--json]",
   },
   {
     command: ["account","sticky"],
@@ -928,12 +928,12 @@ export const CAPABILITIES: readonly Capability[] = [
   },
   {
     command: ["api","policy"],
-    summary: "Read the protocol policy, or change the Messages surface, unrepresentable policy and rollout switches.",
+    summary: "Read the protocol policy, or change the Messages surface, unrepresentable policy, forced tool choice policy and rollout switches.",
     routes: [{"method":"GET","path":"/api/protocols"},{"method":"PATCH","path":"/api/protocols/settings"}],
-    flags: [{"name":"--messages","value":"string","summary":"Open or close the Messages API: on or off. Off also turns the Claude integration off."},{"name":"--unrepresentable","value":"string","summary":"legacy keeps today's behavior; reject refuses a request its path cannot carry."},{"name":"--rollout","value":"string","summary":"One switch as name=on or name=off; repeatable. Every switch defaults off except antigravityDirect."},{"name":"--json","value":"boolean","summary":"Emit the resulting GET /api/protocols body."}],
+    flags: [{"name":"--messages","value":"string","summary":"Open or close the Messages API: on or off. Off also turns the Claude integration off."},{"name":"--unrepresentable","value":"string","summary":"legacy keeps today's behavior; reject refuses a request its path cannot carry."},{"name":"--forced-tool-choice","value":"string","summary":"For Claude models that reject a forced tool_choice: refuse answers 400, auto sends auto instead, default refuses except for OpenCode 1.x."},{"name":"--rollout","value":"string","summary":"One switch as name=on or name=off; repeatable. Every switch defaults off except antigravityDirect."},{"name":"--json","value":"boolean","summary":"Emit the resulting GET /api/protocols body."}],
     mutates: true,
     json: "payload",
     details: ["A bare invocation reads and never writes.","A setting flag changes the operator's config; run it only when the operator asks for that change."],
-    usage: "ocx api policy [--messages <on|off>] [--unrepresentable <legacy|reject>] [--rollout <switch>=<on|off>]... [--json]",
+    usage: "ocx api policy [--messages <on|off>] [--unrepresentable <legacy|reject>] [--forced-tool-choice <default|refuse|auto>] [--rollout <switch>=<on|off>]... [--json]",
   },
 ];

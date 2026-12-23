@@ -7,11 +7,21 @@ These commands configure upstream providers, authenticate accounts, manage crede
 
 ## Deferred text work with OpenAI Batch
 
-`ocx batch submit` sends independent text requests to OpenAI's asynchronous Batch API with the active key of the official `openai-apikey` provider. This spends API project credit, not your ChatGPT subscription. Batch is off by default. To turn it on, add this to `config.json`:
+Batch is off by default. For a machine that only needs to retrieve existing jobs, use this setting in `config.json`.
+
+```json
+{ "openaiBatchAccess": "read-only" }
+```
+
+This allows `list`, `status` and `results` through the local Batch CLI. Review and dry runs still work offline. Both paid commands stop before key lookup or upload. Use a [project key with only the required read permissions](https://help.openai.com/en/articles/9186755-managing-projects-in-the-api-platform). The local setting cannot restrict other software that has the key.
+
+For the operator's separate environment, choose the following setting instead. Use only one form. Combining `openaiBatchAccess` with `openaiBatch` is invalid, even with `enabled` set to `false`. Older CLIs preserve `openaiBatchAccess` on export without enabling reads. Before switching modes, update and restart any older proxy sharing this file. Otherwise, saving an unrelated setting in that proxy can overwrite the change.
 
 ```json
 { "openaiBatch": { "enabled": true } }
 ```
+
+The operator's `ocx batch submit` command uses the active key of the official `openai-apikey` provider. Independent text requests run asynchronously and spend API project credit separately from a ChatGPT subscription.
 
 Choose a native model that [supports Batch](https://platform.openai.com/docs/guides/batch). Preview first. The preview needs no configuration, key or network access:
 
@@ -19,7 +29,13 @@ Choose a native model that [supports Batch](https://platform.openai.com/docs/gui
 ocx batch submit --model gpt-4.1-mini --prompt "Summarize in three lines" --file one.txt --file two.txt --dry-run
 ```
 
-The preview reports names and count without uploading. Submitting is a paid action you run yourself: remove `--dry-run` in your own terminal and the CLI submits once and returns a `batch_…` ID. It refuses a submission started by a coding agent or a CI runner, so Codex can prepare the preview and read results but cannot spend the credit. With no files it submits one prompt. Each named UTF-8 text file becomes a separate request: its contents, a shortened basename and the shared instruction go to OpenAI. No chat history or folder is included. OpenAI handles jobs within the 24-hour processing window; jobs can expire with partial results. You can close Codex or turn off the PC after submission. Interactive tools and follow-up turns are not batched.
+To hand off the exact Batch input, add `--output FILE` to the preview command. `--output` is available only with `--dry-run`. The CLI writes the exact UTF-8 JSONL bytes to a new private file at the path you specify, refuses to overwrite an existing file, and reports the SHA-256 digest of those bytes. If you plan to use the exported file for a separate submission, review its contents, verify its digest, and confirm the intended API project independently. The `--json` preview also reports `creation` with `endpoint`, `completion_window`, and `metadata.source`. Use those values for the batch creation request so the batch can appear in `ocx batch list` for that project.
+
+Export requires hard-link support. Choose an existing output directory where only your account and system administrators can write. OpenCodex checks the directory and its ancestors before staging and verifies the same destination again before saving. If the check fails, inspect permissions up to the volume root or choose a trusted directory on another volume. On Windows, the error message says whether the directory itself or one above it was refused, if OpenCodex can determine it.
+
+For temporary files, OpenCodex tries the destination directory first, then your home directory, then the current working directory. It uses the first trusted, writable location on the destination filesystem. This fallback applies only to temporary files. To preview without saving, keep `--dry-run` and omit `--output FILE`.
+
+The preview reports names and count without uploading. For a paid submission from the original inputs, run the command in your own terminal without `--dry-run` or `--output FILE`. The CLI submits once and returns a `batch_…` ID. It refuses a submission started by a coding agent or a CI runner, so Codex can prepare the preview and read results but cannot spend the credit. With no files it submits one prompt. Each named UTF-8 text file becomes a separate request: its contents, a shortened basename and the shared instruction go to OpenAI. No chat history or folder is included. OpenAI handles jobs within the 24-hour processing window; jobs can expire with partial results. You can close Codex or turn off the PC after submission. Interactive tools and follow-up turns are not batched.
 
 For prompt text that literally starts with `--`, use the inline `--prompt=TEXT` form:
 
@@ -27,9 +43,11 @@ For prompt text that literally starts with `--`, use the inline `--prompt=TEXT` 
 ocx batch submit --model gpt-4.1-mini --prompt="-- Summarize in three lines" --file one.txt --dry-run
 ```
 
+Without `--dry-run`, check the model, request count, byte count and SHA-256 digest in your terminal. Choose **Yes** to charge the project associated with the active API key. The default is **No**. Standard input and standard error must both be terminals, even with `--json`. You can redirect the JSON result on standard output. To pin a project, use `batch review` and `batch approve`.
+
 Save the submission output. It names the batch ID, its status and the input file ID. Add `--json > batch-receipt.json` to keep a JSON receipt containing `job.id` and `job.input_file_id`.
 
-Each submitted item appears in the OpenCodex usage log as an `ocx-batch` request on `openai-apikey` with unreported usage. OpenAI reports token counts only when the job completes, so check the final cost on the API project's usage page.
+Only the OpenCodex installation that submits the batch writes an `ocx-batch` usage entry on `openai-apikey` for each item. Usage is initially recorded as unreported. For a batch submitted elsewhere with the preview's metadata, `ocx batch list`, `status` and `results` read the project data without adding local usage entries. Check the final cost on the API project's usage page.
 
 Batch commands that contact OpenAI connect directly to `api.openai.com`. If a provider proxy, the global `proxy`, or an `HTTPS_PROXY`/`ALL_PROXY` variable applies to that host, those commands refuse before reading the key. To allow the direct connection, set the `openai-apikey` provider's `proxy` to `"direct"` or list `api.openai.com` in `noProxy`.
 
@@ -108,6 +126,10 @@ ocx provider edit github-copilot --model-context-tier gpt-5.6-luna=long_context
 ocx models --provider anthropic --json
 ocx models live --provider ark --json
 ```
+
+In Codex Pool mode, `ocx provider quota --json` excludes a fresh contributing seat from five-hour coverage when
+its current quota observation confirms it has no short limit. Paused seats still count as missing coverage. Unknown or unreadable five-hour
+quota still counts as missing coverage when the pool reports a five-hour window.
 
 `--jsonl` writes only configured providers, one JSON object per line, and omits the
 `registryCount` summary from `--json`. Each object has the same fields as an item in the `configured` array.
@@ -207,8 +229,11 @@ This test may incur provider charges. An interactive terminal asks for confirmat
 sends no request and exits 1. The command uses the running proxy's management API.
 
 The completion test sends the fixed prompt `Reply exactly OK.`, requests a 32-token output cap, stops after 20 seconds or 64 KiB, and never retries or fails over.
-It supports key-auth or local OpenAI Chat and Responses providers, including
-per-model wire overrides. Disabled, OAuth, forwarded-auth and unsupported adapter
+It supports key-auth providers on the OpenAI Chat, Responses and Anthropic wires, and
+local or key-optional rows on the OpenAI wires, including per-model wire overrides.
+Anthropic probes require a non-empty key and post to `/v1/messages` with the default
+`anthropic-version: 2023-06-01`; a configured `anthropic-version` header replaces it. They
+send the key as `x-api-key` or as a `Bearer` token according to `apiKeyTransport`. Disabled, OAuth, forwarded-auth and unsupported adapter
 or transport configurations return an applicability reason without sending a completion.
 TLS profiles, HTTP version pins, enabled request pacing and custom executors with
 a provider proxy override are currently unsupported.
@@ -511,7 +536,7 @@ Only fields named by `supported` may be written; null is not false, and an inert
 policy is not active pooling. Threshold zero and `enabled:false` are independent.
 Use `--enabled on|off`, `--threshold 0..100`, `--strategy`, `--sticky 1..100`, and
 `--quota-window` only where supported. OpenAI does not support pool enabled/window
-writes; `reset-first` is for OpenAI and generic OAuth pools (never Anthropic), `reset-near-weighted` is for Codex and Anthropic only, `least-loaded` Kiro-only, and Anthropic windows
+writes; `reset-first` is for OpenAI and generic OAuth pools (never Anthropic), `reset-near-weighted` is for Codex and Anthropic only, `preserve-long-quota` is Codex-only, `least-loaded` Kiro-only, and Anthropic windows
 are `five-hour`, `weekly`, `max-utilization`. Omitted fields stay unchanged.
 Read DTO fields such as routes, per-account concurrency or Anthropic `nativeMessages`
 do not imply a setter in this command; use only the listed CLI options. A save that
@@ -774,7 +799,7 @@ resume <provider> <id|alias|main>  Return a paused account to automatic selectio
 pause-exhausted <provider>  Pause every account whose quota is spent.
 clear-cooldown <openai|anthropic> <id|alias|main>  Drop a cooldown the proxy set after an upstream failure.
 reset-affinity <anthropic|anthropic2> [--json]  Confirm all session bindings are cleared, even with no accounts; selection and pause state stay unchanged. Run on the Home; a Remote Link Child names the Home and sends no request.
-strategy <provider> [<quota|round-robin|fill-first|reset-near-weighted|least-loaded|reset-first>]  Pool placement strategy; least-loaded is Kiro-only.
+strategy <provider> [<quota|round-robin|fill-first|reset-near-weighted|least-loaded|reset-first|preserve-long-quota>]  Pool placement strategy; least-loaded is Kiro-only.
 sticky <provider> [<1-100>]  Requests a bound thread keeps on one account; omit the value to read it.
 priority <provider> <id|alias|main> [first|earlier|normal|later|last|-100..100|reset]  Selection order; omit the value to read it.
 remove <provider> <id|alias|main> --yes  Remove a stored account or key after an existence check.
@@ -1226,9 +1251,12 @@ desktop composer or promise to fix client-side quota gating.
 
 ### `ocx account priority <provider> <account-id|alias|main> [<-100..100|first|earlier|normal|later|last|reset>] [--json]`
 
-Reads or sets one Codex pool account's selection order: **higher is used earlier**, the default is
-`0`, and the range is `-100` through `100`. Only the `openai` Codex pool is ordered, so other
-providers exit 1. `main` targets the Codex Desktop login, which is ordered like any other pool
+Reads or sets one pool account's selection order: **higher is used earlier**, the default is
+`0`, and the range is `-100` through `100`. The `openai` Codex pool and the Anthropic OAuth pools
+(`anthropic`, `anthropic2`) are ordered; other providers exit 1. The paragraphs below describe the
+Codex pool. For an Anthropic pool the command takes an account id or alias, and, while the pool is enabled, the order applies
+to new sessions and recovery picks: a session already bound to an account, a manual selection, and
+a strict model route are unaffected, and no pin is released. `main` targets the Codex Desktop login, which is ordered like any other pool
 account. `ocx account priority openai main last` lowers only that entry; use
 `preserve-signed-in` above to reserve its matching ordinary pool entries too.
 
@@ -1529,6 +1557,9 @@ and rejects an entire catalog containing any other value, so `add`, `edit`, and 
 all refuse the bad value rather than storing something the catalog writer would have to strip later
 (#759).
 
+For `models add`, `--reasoning-efforts=` explicitly declares an empty reasoning-effort list,
+both locally and with `--live`.
+
 ### Live custom models and local save outcomes
 
 Use configured provider names and raw upstream model IDs. For an authorized
@@ -1625,6 +1656,8 @@ renew its clock. `pause-exhausted` uses this rule. Reset tickets alone never gra
 headroom, and a credits-only response cannot clear a request cooldown. For the main account, enabled spendable credits after limit bypass the local hard lock.
 
 `ocx account history openai <pool-account-id> [--limit 1-200] [--json]` reads stored observations without contacting the provider. The output separates actual observation time, WHAM or response-header source, window family and usage percentage. At most 200 observations per account are retained for 30 days, with global storage bounds.
+
+`ocx account history openai --pool-windows [--json]` reads a read-only pool-wide diagnostic backed by `GET /api/codex-auth/quota/pool-windows`. It includes only selectable accounts with a fresh (at most 30 minutes old) current-credential shared five-hour window whose duration is exactly 18,000 seconds and whose weekly headroom is known. Stale, missing, weekly-blocked, weekly-unverified, unsupported or ambiguous, and excluded rows are reported separately. For comparable accounts it shows the implied window start (reset minus five hours) and cyclic phase gaps, then a separately labelled hypothetical target gap of `300 / N` minutes for at least two accounts. The diagnostic treats provider activation semantics as unverified, does not propose an activation time, and never refreshes, warms up, schedules, starts or spends quota. A change to account membership or credential generation during the read fails safely so evidence from different generations is never combined.
 
 When the same pool account keeps reporting two different seven-day windows (for example 100% used
 with a reset in a few hours, then 24% used with a reset next week), the account row carries

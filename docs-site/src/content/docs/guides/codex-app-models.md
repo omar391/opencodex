@@ -266,6 +266,8 @@ must still be entitled to use that model.
 
 ## Native and routed model toggles
 
+When discovery automatically hides new models or adds them to a custom selection, it keeps those choices while the models remain in the active list or removal history. Later updates can retire automatic entries once both lists forget a model. Existing unmarked choices and edited lists are preserved.
+
 The dashboard Models page exposes `disabledModels` toggles for bare native ids and routed
 `provider/model` ids. Account-qualified `<selector>/<native-openai-model>` ids are also supported by
 `disabledModels`, but the dashboard does not list or toggle those exact selector rows; add them to
@@ -322,6 +324,8 @@ runtime no longer needs.
 Catalog visibility is not entitlement: advertising `max`/`ultra` does not guarantee the upstream
 account or provider accepts the tier, and for older native models whose real ladder stops at
 `xhigh` the wire clamp above still maps the selection down at request time.
+
+A newly released GPT model can work before OpenCodex has built-in details for it. Once your account's live model list includes the model, OpenCodex uses the reasoning levels from that list. Until then it passes `max` through unchanged for GPT-5.6 and later, and lowers it to `xhigh` for older models. OpenAI can still refuse `max` if the new model does not support it. OpenCodex also reads the `models_cache.json` format written by current Codex versions.
 
 ## Auto speed
 
@@ -523,8 +527,9 @@ When no eligible account is available, the request fails before generation. Norm
 For routed rows, `ultraFastTier` retains independently supplied Ultra Fast tiers from the
 same exact persisted row; generated routed tiers are not treated as operator-supplied.
 For bare native `gpt-6-astra`, `gpt-6.1-sol`, `gpt-6.2-astra` and `gpt-6.2-sol` rows and their trusted account-bound clones,
-enabling `ultraFastTier` also generates a missing Ultrafast choice without changing the
-native default tier. For an account-bound row, a confirmed observed roster that lacks the model
+enabling `ultraFastTier` offers Ultrafast in both the generated catalog and the live
+`/v1/models?client_version=…` list without changing the native default tier.
+For an account-bound row, a confirmed observed roster that lacks the model
 withdraws the generated Ultrafast choice; an unobserved roster leaves the switch-driven choice in place.
 Disabling it withdraws only native tier metadata tracked as generated;
 independently supplied or edited native tier descriptors are preserved.

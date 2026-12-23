@@ -47,6 +47,7 @@ import {
   UsageFilterIndexPageError,
 } from "../../src/usage/filter-index";
 import * as filterIndexModule from "../../src/usage/filter-index";
+import { UsageFilterIndexPageError as ContractPageError } from "../../src/usage/filter-index-contract";
 import {
   currentUsageLogRevision,
   resetUsageReadCacheForTests,
@@ -62,6 +63,7 @@ import type { UsageTimeWindow } from "../../src/usage/time-range";
 import { refreshUserCostOverlays } from "../../src/usage/user-cost-overlays";
 import type { OcxConfig } from "../../src/types/config";
 import { repoPath } from "../helpers/repo-root";
+import { rewriteInPlace } from "../helpers/rewrite-in-place";
 
 const NOW = Date.parse("2026-09-01T10:00:00.000Z");
 const PROVIDERS = ["openai", "anthropic", "google", "kimi", "grok", "deepseek", "mistral", "local"] as const;
@@ -892,7 +894,7 @@ console.log(JSON.stringify({ requests: summary.summary.requests, candidates: res
         const lines = readFileSync(ledgerPath(), "utf8").split("\n");
         lines[0] = lines[0]!.replace('"provider":"openai"', '"provider":"google"');
         lines[2] = lines[2]!.replace('"provider":"google"', '"provider":"openai"');
-        writeFileSync(ledgerPath(), lines.join("\n"));
+        rewriteInPlace(ledgerPath(), lines.join("\n"));
       },
     });
     try {
@@ -920,7 +922,7 @@ console.log(JSON.stringify({ requests: summary.summary.requests, candidates: res
         const lines = readFileSync(ledgerPath(), "utf8").split("\n");
         // Row zero becomes a match, at the same byte length, outside the digest window.
         lines[0] = lines[0]!.replace('"provider":"openai"', '"provider":"google"');
-        writeFileSync(ledgerPath(), lines.join("\n"));
+        rewriteInPlace(ledgerPath(), lines.join("\n"));
       },
     });
     try {
@@ -943,7 +945,7 @@ console.log(JSON.stringify({ requests: summary.summary.requests, candidates: res
         const lines = readFileSync(ledgerPath(), "utf8").split("\n");
         // Same length, so only the revision check can see it; row zero now matches.
         lines[0] = lines[0]!.replace('"provider":"openai"', '"provider":"zzzzzz"');
-        writeFileSync(ledgerPath(), lines.join("\n"));
+        rewriteInPlace(ledgerPath(), lines.join("\n"));
       },
     });
     try {
@@ -1091,7 +1093,7 @@ console.log(JSON.stringify({ requests: summary.summary.requests, candidates: res
         rewritten = true;
         const lines = readFileSync(ledgerPath(), "utf8").split("\n");
         lines[0] = lines[0]!.replace('"provider":"openai"', '"provider":"google"');
-        writeFileSync(ledgerPath(), lines.join("\n"));
+        rewriteInPlace(ledgerPath(), lines.join("\n"));
       },
     });
     try {
@@ -1124,7 +1126,7 @@ console.log(JSON.stringify({ requests: summary.summary.requests, candidates: res
     // Early row zero becomes a match at the same byte length, outside the digest window.
     const lines = readFileSync(ledgerPath(), "utf8").split("\n");
     lines[0] = lines[0]!.replace('"provider":"kimi"', '"provider":"grok"');
-    writeFileSync(ledgerPath(), lines.join("\n"));
+    rewriteInPlace(ledgerPath(), lines.join("\n"));
 
     const result = await getFilteredUsageAggregate({ provider: "grok" });
     expect(result.filterIndex).toBeDefined();
@@ -1150,7 +1152,7 @@ console.log(JSON.stringify({ requests: summary.summary.requests, candidates: res
         rewritten = true;
         const lines = readFileSync(ledgerPath(), "utf8").split("\n");
         lines[0] = lines[0]!.replace('"provider":"kimi"', '"provider":"grok"');
-        writeFileSync(ledgerPath(), lines.join("\n"));
+        rewriteInPlace(ledgerPath(), lines.join("\n"));
       },
     });
     try {
@@ -1615,6 +1617,9 @@ describe("filtered usage index availability", () => {
         let caught: unknown;
         try { read!.nextPage(); } catch (error) { caught = error; }
         expect(caught).toBeInstanceOf(UsageFilterIndexPageError);
+        // Both import paths must identify the same runtime error so caller fallbacks catch it.
+        expect(UsageFilterIndexPageError).toBe(ContractPageError);
+        expect(caught).toBeInstanceOf(ContractPageError);
         expect(String((caught as UsageFilterIndexPageError).pageError)).toContain("no such table");
         expect(rolledBack).toBe(true);
       } finally {

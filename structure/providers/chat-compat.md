@@ -98,12 +98,18 @@ failure text, image order and sticky error status. Empty hints are applied once 
 text-empty group, not once per chunk; local grouping state never enters the wire payload.
 
 `src/responses/task-input.ts` recognizes complete external Codex task-input envelopes
-before translated Responses adapters: `function_call_output`, no `call_id` property,
+before translated Responses adapters: `function_call_output`, no usable pairing key,
 nonblank `id`/`name`/`namespace`, and fully representable nonempty text/image output.
+For Codex CLI standalone notifications with an `fco_<UUID>` item ID and nonblank name,
+the namespace may be omitted; explicit blank/invalid namespaces remain ineligible.
 `parser.ts` emits a user turn, clears pending reasoning and includes that turn in the
 existing continuation conversation-boundary calculation. The metadata is structural,
 not authentication. Unknown/opaque/malformed parts reject the entire conversion;
 ordinary missing/empty tool call ids retain the existing translated-route 400 guard.
+Retained continuation state keeps the original envelope, including an omitted namespace,
+so full client replays still match exact item fingerprints. Downgrading to a reader that
+requires a namespace cannot resume such history; re-upgrade the reader rather than mutate
+or discard the stored notification. No new snapshot format or invented namespace is used.
 On an expanded continuation, `src/responses/parser.ts` records where the new wire input starts
 in the parsed messages. This includes leading tool results. Developer guidance still follows
 those results and precedes the next conversational message.
@@ -127,7 +133,7 @@ with no new tool calls is also deferred while results remain outstanding. Deferr
 A new tool-call batch settles its predecessor. Additional results in an open batch join in arrival
 order, preserving images and error markers; known late output uses an attributed user-text carrier
 after any pending batch. Unknown IDs and mismatched names/namespaces still throw; missing results
-retain the unknown-status marker. Late-output attribution shares a 256 KiB generated JSON-byte budget per request, reserved before concatenation; overflow uses the HTTP 413 [byte-accounting contract](../transports/byte-accounting.md#request-copy-accounting) instead of truncating identities or output. The replay and tool-continuation tests under `tests/providers/ollama/` cover these paths. See the decision record below. Native response tool-call identity uses valid IDs before function-index/position fallbacks. Distinct IDs at index zero remain separate; repeated IDs replace arguments and cannot change function names. ID-less later frames can update an existing index (and an id may adopt a call first seen without one), but same-frame entries share a call only with the same ID. First-seen order, separate call budgets/retained metadata and the 128-call cap remain enforced. `parallelToolCalls:false` still fails closed before actionable tool events. `tests/providers/ollama/ollama-native-parser.test.ts` covers these contracts.
+retain the unknown-status marker. Late-output attribution shares a 256 KiB generated JSON-byte budget per request, reserved before concatenation; overflow uses the HTTP 413 [byte-accounting contract](../transports/byte-accounting.md#request-copy-accounting) instead of truncating identities or output. The replay and tool-continuation tests under `tests/providers/ollama/` cover these paths. See the decision record below. Native response tool-call identity uses valid IDs before function-index/position fallbacks. Distinct IDs at index zero remain separate; repeated IDs replace arguments and cannot change function names. ID-less later frames can update an existing index (and an id may adopt a call first seen without one), but same-frame entries share a call only with the same ID. First-seen order, separate call budgets/retained metadata and the 128-call cap remain enforced. `parallelToolCalls:false` still fails closed before actionable tool events. Configured bracket-suffix stripping uses the shared serialized wire-model helper. `tests/providers/ollama/ollama-native-parser.test.ts` covers these contracts.
 
 Forward-mode OpenAI passthrough also repairs replayed `call_id` values longer than the Responses
 API's 64-character limit. Sidechat/fork replay can namespace routed-provider ids beyond that limit,
@@ -545,9 +551,9 @@ receive the flag because tool use is already off, and a request with no tools on
 The flag constrains the model's output, not execution ordering. Sequential tool use is enforced by
 the caller's own loop returning each `tool_result` before issuing the next request; this mapping does not provide that.
 
-Claude Opus 5.5, Fable 5.1 and Sonnet 5.5 are upstream exceptions to the forced-choice mapping: Anthropic
-rejects `tool_choice: {type:"any"}` and `{type:"tool",name:...}` for that model, with or without adaptive
-thinking, for all three. The adapter sends `{type:"auto"}` for those choices so the request succeeds,
+Claude Opus 5.5+, Fable 5.1+ and Sonnet 5.5+ are upstream exceptions to the forced-choice mapping: Anthropic
+rejects `tool_choice: {type:"any"}` and `{type:"tool",name:...}` for those models, with or without adaptive
+thinking. The adapter sends `{type:"auto"}` for those choices so the request succeeds,
 but the caller's forced-tool guarantee cannot be preserved; the prompt must provide any required tool-use
 instruction. Other Claude model families retain the normal forced-choice mapping: Haiku 5.5 retains
 `any`/named tools, uses adaptive thinking for low..max, and reasoning none sends `disabled` without effort.

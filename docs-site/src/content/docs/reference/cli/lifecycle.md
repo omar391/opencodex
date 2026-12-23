@@ -191,6 +191,19 @@ and its catalog to the restarted proxy instead of restoring native Codex. With 8
 down, and the restarted proxy releases the kept teardown after its first sync; if it never starts,
 the next `ocx stop` restores native Codex.
 
+Windows stops add an optional `settlement` object with `version: 1`, `ownership`
+(`verified`/`unknown`), `manager` (`settled`/`unsettled`/`unknown`), `teardown`
+(`certified`/`outstanding`/`unknown`) and `endpoint` (`dead`/`live`/`foreign`/`unknown`). It is
+omitted when the stop path did not record Windows checked-stop evidence. `teardown` reads
+`outstanding` while any teardown receipt, including a quarantined one, is still in the home, and
+`endpoint` reads `live` only when the stop identified this installation's listener on the port. When a refused update
+stop has this settlement certified and the updater also confirms a dead endpoint, a Windows
+service installation runs one service repair and verifies a healthy proxy reporting the unchanged
+installed version; a failed restore is reported without starting a direct fallback. Any uncertain
+or incomplete settlement keeps the refusal guidance and starts nothing.
+When Codex history cleanup did not complete (exit 79), `teardownOutstanding` says whether any other
+teardown receipt is still in the OpenCodex home.
+
 #### Windows service stop
 
 On Windows, `ocx stop` stops a registered Task Scheduler task or native WinSW service with a
@@ -416,7 +429,10 @@ replacing the file.
 Stop the service and proxy, remove the service and Codex shim, restore native Codex, then remove
 opencodex local config only if all restore steps succeeded. `remove` is an alias of `uninstall`.
 Config cleanup requires ownership metadata created by a fresh install; legacy or shared directories
-are left in place.
+are left in place. OpenCodex 2.100.30 and earlier could also create a config directory without that
+metadata, usually when `ocx start` or `ocx sync` was the first command. OpenCodex cannot tell such a
+directory from one that holds your own files, so uninstall leaves it in place, explains why, and
+prints a command that moves it aside. Check the contents before you delete it.
 
 When `ocx uninstall` runs as root or from an elevated (administrator) Windows prompt, it first
 checks that no other account can change the config directory, the directories above it, or any
@@ -713,7 +729,11 @@ running proxy's authenticated, read-only native-main admission endpoint, so a se
 reports the service's `foreign-ownership` or other fence reason; if the proxy cannot be queried it
 reports admission as unavailable. The Codex app-home targeting section also detects the narrow
 Windows Orca runtime-home mismatch and explains service migration when applicable. Paths shown by
-this diagnostic redact the OS username. Doctor prints repair hints but does not apply them.
+this diagnostic redact the OS username. Doctor prints repair hints but does not apply them, with one
+exception on Windows: the **Private files** section restores the permissions of a file OpenCodex wrote
+when Windows refuses to open it. It never changes the content, and it names every file it cannot repair
+with the reason and the next step. See
+[Windows file permissions](/troubleshooting/windows-acl-timeouts/#a-private-file-cannot-be-opened).
 
 Project-config diagnostics ignore provider examples inside TOML multiline strings, including
 `developer_instructions`. Real provider and profile settings after the closing delimiter are still
@@ -722,7 +742,7 @@ checked, even when an escaped quote immediately precedes that delimiter.
 The **OAuth reliability** section reports whether credential storage is writable, whether refresh
 single-flight/lock files can be created under `OPENCODEX_HOME`, non-healthy OAuth or Codex pool
 accounts (redacted ids) with a recovery `Action:`, and a static OK that the Codex forward path does
-not fabricate official-client metadata. Doctor never mutates credentials or applies repairs.
+not fabricate official-client metadata. Doctor never changes the content of credentials. Apart from the Windows file permissions above, it applies no repairs.
 
 ## Catalog sync
 
@@ -1450,6 +1470,7 @@ proxy controls. `start` and `stop` control the icon only; use its menu to contro
 Deprecated: the OpenCodex desktop app provides the tray on Windows, macOS, and Linux; `ocx tray`
 remains for installs without the desktop app.
 When a newer package version is known, the tray adds a blue dot to its online, warning, or offline icon and shows **Update available**. The tray checks its local cached badge about once a minute; stale or unavailable results remove the dot. The menu item opens the dashboard, where you can start the package update. It does not install automatically.
+A healthy connected Remote Link client appears online in the tray even when its restart-safety diagnostic is unavailable, which keeps the online controls enabled with a warning icon. Tracked **Stop** and **Restart** actions wait for the CLI command to exit and report its result, subject to bounded watchdogs; a watchdog expiry reports failure once without terminating the CLI.
 
 ## Dashboard
 
@@ -1946,3 +1967,5 @@ On macOS, `ocx service status` distinguishes a loaded Desktop login item from a 
 These commands are local and do not require a running proxy. See
 [custom provider routing](/guides/codex-integration/#opt-in-a-custom-provider-to-managed-local-routing)
 for eligibility, restore behavior and transport preservation.
+
+For Windows update permissions, unattended service repair and PATH warnings, see [update troubleshooting](/troubleshooting/update-failed/).
