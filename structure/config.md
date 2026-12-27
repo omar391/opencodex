@@ -92,7 +92,7 @@ A schema-invalid top-level JSON value is repairable only when it is a non-array 
 
 | Group | Keys | Resolution rule |
 | --- | --- | --- |
-| Listener | `port`, `hostname`, `maxConcurrentInboundBodyBytes` | The listener owns the port; `runtime-port.json` reports where it actually landed. Shared raised-body admission follows the [byte-accounting contract](transports/byte-accounting.md#raised-http-body-admission): the budget defaults to 512 MiB, clamps to 512 MiB..2 GiB, and changes on restart. Its schema and candidate recovery match `maxInboundBodyBytes`, preserving providers on malformed hand edits. |
+| Listener | `port`, `hostname`, `maxConcurrentInboundBodyBytes` | The listener owns the port; `runtime-port.json` reports where it actually landed. Shared encoded and raised-body admission follows the [byte-accounting contract](transports/byte-accounting.md#raised-http-body-admission): the budget defaults to 1 GiB, clamps to 512 MiB..2 GiB, and changes on restart. Its schema and candidate recovery match `maxInboundBodyBytes`, preserving providers on malformed hand edits. |
 | Routing | `defaultProvider`, `providers`, per-provider `selectedModels`, `combos` | Explicit `provider/model` wins over `defaultProvider`; combo dispatch uses the selected target's existing capability ladder and does not create a second catalog authority. For Kiro OAuth, the management API validates `providers.kiro.oauthAccountFailover.strategy` (`least-loaded`) and `maxConcurrentPerAccount` (1–100) only for Kiro; the cap persists, while active lease counts remain process-local. |
 | Request pacing | `providers.<name>.requestPacing`, `requestPacing.models.<model>` | Optional client-side request-start pacing supports intervals and positive-integer concurrency caps. Provider, exact-model, and uniform per-credential-reference `keys` rules compose atomically. `keySelection` defaults to `active`; opt-in `round-robin` assigns healthy pool keys per request without persisting the active choice. Project quota, TPM and daily limits are not inferred. |
 | Additional compaction instructions | `compactionAdditionalInstructions` | Optional top-level string, at most 8,192 characters, appended only to OpenCodex-generated compaction summaries. Whitespace-only is equivalent to absent. Malformed hand edits use the built-in prompt and warn without echoing the text. See [Responses compaction](transports/responses-failover.md#compaction-routing-overrides). |
@@ -258,7 +258,7 @@ config byte-for-byte unchanged and skip profile creation/updates and history met
 provider managers own that routing configuration, and replacing their provider id can hide
 otherwise intact Codex sessions. This ownership check must run before catalog/cache refresh,
 journal creation, and the background history restoration guardian. A provider table counts as an
-external owner only when it carries a `base_url` — a gateway names somebody else's endpoint. A
+external owner only when it carries a `base_url` — a gateway names somebody else's endpoint. Table and value lookup reads LF and CRLF files alike, trailing comments included. A
 base-url-less table is the Codex desktop app's own native-routing placeholder (since app 26.924
 each app-managed rewrite writes `model_provider = "custom"` plus such a table, stripping the
 injected root keys alongside), which re-injects cleanly because the injector strips a root

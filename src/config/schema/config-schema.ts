@@ -257,7 +257,7 @@ export const configSchema = z.object({
     .catch(undefined),
   // Match the per-body load/degrade contract: malformed hand edits retain providers.
   // The shared resolver clamps runtime admission to 512 MiB..2 GiB even when the
-  // caller bypasses this schema; omission and zero retain the 512 MiB default.
+  // caller bypasses this schema; omission and zero select the 1 GiB default.
   // Home-side per-body zstd advertisement on Remote Links (#3023); anything but a boolean reads as unset, which is on.
   linkRequestCompression: z.boolean().optional().catch(undefined),
   maxConcurrentInboundBodyBytes: z.number().int()
@@ -406,7 +406,7 @@ export const configSchema = z.object({
     z.string(),
     z.array(z.string().trim().min(1)).min(1),
   ).optional().catch(undefined),
-  // Advisory input to role auto-assign only; a malformed block falls back to price ranking.
+  // Advisory input to model recommendation only; a malformed block falls back to the other tier signals.
   codexRoleTiers: z.object({
     fast: z.array(z.string().trim().min(1)).optional(),
     standard: z.array(z.string().trim().min(1)).optional(),
