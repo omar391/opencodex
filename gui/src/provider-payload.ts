@@ -23,7 +23,7 @@ export interface ProviderPayloadForm {
   acpAllowTools?: boolean;
 }
 
-export interface ProviderPostPreset {
+interface ProviderPostPreset {
   id: string;
   codexAccountMode?: "direct" | "pool";
   provider?: ProviderPayload;
@@ -70,7 +70,7 @@ export function openAiAccountProviderState(
   return provider.disabled === true ? "disabled" : "ready";
 }
 
-export type CodexPresetDescriptionKey = "prov.openaiPoolDesc" | "prov.openaiDirectDesc";
+type CodexPresetDescriptionKey = "prov.openaiPoolDesc" | "prov.openaiDirectDesc";
 
 export function isReservedCodexForwardPreset(preset: ProviderPostPreset): boolean {
   return preset.id === "openai";
@@ -164,7 +164,7 @@ function buildReservedProviderPostBody(
 }
 
 /** Stable i18n keys for OpenAI enable failures (no hardcoded UI English). */
-export type OpenAiEnableErrorKey =
+type OpenAiEnableErrorKey =
   | "codexAuth.enableOpenaiFailed"
   | "codexAuth.openaiPresetLoadFailed"
   | "codexAuth.openaiPresetUnavailable";
