@@ -38,7 +38,9 @@ import {
   upstreamHostHealthKey,
   resetUpstreamHostHealth,
 } from "../../codex/upstream-host-health";
-import { safeOriginLabel, fetchWithHeaderTimeout, providerFetch } from "./fetch-helpers";
+import { safeOriginLabel } from "./upstream-host";
+import { fetchWithHeaderTimeout } from "./header-timeout";
+import { providerFetch } from "./provider-fetch";
 import type { AdapterRequest } from "../../adapters/base";
 import { acquirePoolAccountMoveBurstSlot, classifyPoolRecoveryDispatch, type BurstMoveLease } from "../../routing/probe-lease";
 import { transientRetryPolicyFor } from "../../providers/key-failover";
@@ -105,11 +107,7 @@ import {
   applyAccountChangeConversationStateScrub,
   conversationCarriesUploadedFiles,
 } from "./account-change-state";
-import {
-  recordAdapterReasoning,
-  recordAdapterTier,
-  noteProviderAttemptSend,
-} from "../request-log";
+import { recordAdapterReasoning, recordAdapterTier, noteProviderAttemptSend } from "../request-log";
 import { sealCredentialRefusal } from "../credential-recovery-attempt";
 import { resolvePassiveRouteSubjectId } from "../passive-route-linker";
 import { codexAuthContextLogLabel } from "../../codex/account-label";
@@ -516,7 +514,7 @@ export interface CodexPoolAccountRetryArgs {
     workflowRootId?: string;
     /** Compact recovery keeps client metadata even on adapters that do not forward by default. */
     compactionRecoveryKind?: "compaction-v1" | "compaction-v2";
-    codexWsCooldown?: CodexWsCooldownTurn;
+    codexWsCooldown?: CodexWsCooldownTurn; codexWsCaller?: string;
   };
   firstAuthCtx: Extract<CodexAuthContext, { kind: "pool" | "main-pool" }>;
   firstResponse: Response;
@@ -1112,7 +1110,7 @@ export async function retryCodexPoolOnAlternateAccount(
             connectMs,
             stream,
             providerFetch(retryProvider, options.codexWsRuntimeIdentity, { account: () => codexPoolAccountRoute(config, retryAuthCtx),
-              codexWsCooldown: options.codexWsCooldown,
+              codexWsCooldown: options.codexWsCooldown, codexWsCaller: options.codexWsCaller,
               httpOnly,
               providerName: route.providerName,
               modelId: route.modelId,

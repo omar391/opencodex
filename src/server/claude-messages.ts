@@ -28,7 +28,7 @@ import { classifyUpstreamCondition } from "../lib/upstream-condition";
 import { CodexInstallationIdUnavailableError } from "../codex/installation-id";
 import { recordLocalFailureDetail, type FailureDetail } from "./request-log-failure-detail";
 import { rememberSessionInspectorIngress } from "../session-inspector/request-log-hook";
-import { FORWARD_HEADERS } from "../adapters/openai-responses";
+import { FORWARD_HEADERS } from "../adapters/openai-responses/passthrough";
 import { copyInternalSessionAffinityHeaders } from "../providers/command-code-session";
 import { resolveClaudeBridgePoolSession } from "./claude-bridge-pool-session";
 import {
@@ -53,15 +53,15 @@ import {
 } from "./messages-antigravity-direct";
 import { AnthropicRequestError, applyClassifierEffortOverride, callerCacheRetention, DesktopModelMappingUnavailableError, effortFromOutputConfig, extractOcxEffortDirective, extractOcxRouteDirective, nativeAnthropicProjection, resolveClaudeClassifierRoute, resolveInboundModel, type ClaudeCacheKeySource } from "../claude/inbound";
 import { nativeReasoningTag, type NativeReasoningOwner } from "../responses/reasoning-replay-cache";
-import { isKnownDesktop3pModelId, resolveDesktop3pAlias } from "../claude/desktop-3p";
+import { resolveDesktop3pAlias } from "../claude/desktop-3p";
 import { recoverDesktop3pAliasIfNeeded } from "../claude/desktop-3p-startup";
 import { reportAutoModeReviewUnavailable, requestsAutoModeReview, withAutoModeReviewHeader } from "../claude/auto-mode-review";
-import { resolveAlias, claudeCodeNativeAlias, legacyAliasForNative } from "../claude/alias";
-import { rawMessagesJsonSchemaFormat } from "../claude/inbound-model-options";
+import { claudeCodeNativeAlias, legacyAliasForNative } from "../claude/alias";
+import { decodeClaudeFastSelector, rawMessagesJsonSchemaFormat } from "../claude/inbound-model-options";
 import { decideReserve, isSubscriptionBackground, nativeSubscriptionObservationKey, observeWeeklyHeaders, SUBSCRIPTION_PRIORITY_HEADER } from "../claude/subscription-reserve";
 import { recordDesktopRequest } from "../claude/desktop-health";
 import { stripOneMillionMarker } from "../claude/context-windows";
-import { applyPersistentModeToSystem, decodeClaudePersistentSelector } from "../claude/persistent-mode";
+import { applyPersistentModeToSystem, decodeClaudePersistentSelector, namesKnownModel } from "../claude/persistent-mode";
 import { PERSISTENT_REASONING_EFFORT } from "../reasoning-effort";
 import { captureAdmissionPolicy } from "./capture-admission-policy";
 import type { CapturedAdmissionPolicy } from "../types/admission-policy";
@@ -101,6 +101,7 @@ import {
   responsesJsonToAnthropicMessage,
   responsesSseToAnthropicSse,
 } from "../claude/outbound";
+import type { RefusalMask } from "../claude/outbound-wire";
 import { EMPTY_REASONING_LOOP_CODE } from "../claude/empty-reasoning-guard";
 import { clearableDeadline, idleDeadline } from "../lib/abort";
 import { isLocalUpstream } from "../lib/local-upstream";
@@ -182,23 +183,6 @@ export interface ClaudeIngressOptions {
   claudeIntercept?: boolean;
 }
 
-// Only then is the marker treated as synthetic and the bare base decoded: a Desktop 3P alias is a
-// HASH registered WITHOUT the marker, so an exact lookup can never resolve a synthetic one.
-function decodeClaudeFastSelector(raw: string, cc?: OcxConfig["claudeCode"]): string {
-  const model = stripOneMillionMarker(raw);
-  const exact = resolveInboundModel(model, cc);
-  if (!model.endsWith("--fast")) return exact;
-  const fullMapping = cc?.modelMap?.[model];
-  if (resolveAlias(model) || isKnownDesktop3pModelId(model)
-    || (typeof fullMapping === "string" && fullMapping.length > 0)) return exact;
-  const bare = model.slice(0, -"--fast".length);
-  // A classifier fallback is not an exact match for a registered Desktop base.
-  // Preserve established non-Desktop fallback behavior while decoding that base first.
-  if (exact !== model && !resolveDesktop3pAlias(bare)) return exact;
-  const decodedBase = resolveInboundModel(bare, cc);
-  return decodedBase === bare ? exact : `${decodedBase}--fast`;
-}
-
 function decodeNativeClaudePickerAlias(raw: string, cc?: OcxConfig["claudeCode"]): string {
   const decoded = resolveInboundModel(raw, cc);
   if (!decoded.startsWith("claude-")) return raw;
@@ -255,32 +239,12 @@ async function readAnthropicBody(req: Request, budget: TranslatorBudget, maxByte
   }
 }
 
-/**
- * The passthrough accounting layer, shared with the managed native lane. It lives in
- * messages-shared.ts so that lane can take it without importing this module, and this
- * module without importing that lane. Re-exported here because this file was its only
- * home and callers still resolve it from this module.
- */
-import {
-  anthropicUsageToOcx,
-  estimateClaudeRequestTokens,
-  resolvePassthroughBodyGuard,
-  sanitizePassthroughToolCallIds,
-  tapAnthropicSseForLog,
-  type PassthroughBodyGuard,
-  type PassthroughCloseReason,
-} from "./messages-shared";
+import { estimateClaudeRequestTokens } from "./messages-token-estimate";
 
-export {
-  anthropicUsageToOcx,
-  estimateClaudeRequestTokens,
-  resolvePassthroughBodyGuard,
-  sanitizePassthroughToolCallIds,
-  tapAnthropicSseForLog,
-  type PassthroughBodyGuard,
-  type PassthroughCloseReason,
-  type PassthroughFinalizeMeta,
-} from "./messages-shared";
+export { anthropicUsageToOcx } from "./messages-sse-inspection";
+export { estimateClaudeRequestTokens } from "./messages-token-estimate";
+export { resolvePassthroughBodyGuard, tapAnthropicSseForLog, type PassthroughBodyGuard, type PassthroughCloseReason } from "./messages-sse-relay";
+export { sanitizePassthroughToolCallIds } from "./messages-request-normalization";
 
 
 export async function handleClaudeMessages(
@@ -380,7 +344,7 @@ async function handleClaudeMessagesWithBudget(
   let internalBody: Rec;
   let cacheKeySource: ClaudeCacheKeySource = null;
   let nativeReasoningReplay: ReadonlyMap<string, string> | undefined;
-  const nativeReasoningMint: { owner?: NativeReasoningOwner } = {};
+  const nativeReasoningMint: { owner?: NativeReasoningOwner } = {}, refusalMask: RefusalMask = {};
   let nativeProjectionOnlyError: AnthropicRequestError | undefined;
   let effortOverride: string | null = null;
   let effortRow: ParsedEffortRowId | null = null;
@@ -435,7 +399,7 @@ async function handleClaudeMessagesWithBudget(
       ({ fastRow, effortRow } = parseSyntheticRowId(
         requestedModel,
         config,
-        () => decodeClaudeFastSelector(requestedModel, cc),
+        () => decodeClaudeFastSelector(requestedModel, cc, id => namesKnownModel(id, config)),
       ));
       if (effortRow) {
         anthropicBody.model = effortRow.baseId;
@@ -1101,7 +1065,7 @@ async function handleClaudeMessagesWithBudget(
     // enforce it while partial and absent catalogs stay deferred.
     clientDeclaredEmptyToolCatalog: Array.isArray(translatedToolSource?.tools) && translatedToolSource.tools.length === 0,
     nativeReasoningReplay,
-    nativeReasoningMint,
+    nativeReasoningMint, refusalMask,
     // Out of body like the replay above: the core hands these to an Anthropic destination only.
     anthropicServerTools: declaredAnthropicServerTools(translatedToolSource),
     anthropicHostedAdvisorSelection,
@@ -1261,7 +1225,7 @@ async function handleClaudeMessagesWithBudget(
     let anthropicSse: ReadableStream<Uint8Array>;
     try {
       anthropicSse = responsesSseToAnthropicSse(response.body, clientFacingModelText(clientModelLabel), {
-      translatorBudget,
+      translatorBudget, refusalMask,
       nativeReasoningTagFor: blob => nativeReasoningTag(nativeReasoningMint.owner, blob),
       failureVerdictSink: stream ? undefined : failureVerdictSink, proxyErrorContext: logCtx,
       // Only a floor, and only for the first frame: an upstream that reports usage early wins
@@ -1368,7 +1332,7 @@ async function handleClaudeMessagesWithBudget(
     }
     let message: Rec;
     try {
-      message = responsesJsonToAnthropicMessage(json, clientFacingModelText(clientModelLabel), translatorBudget, blob => nativeReasoningTag(nativeReasoningMint.owner, blob));
+      message = responsesJsonToAnthropicMessage(json, clientFacingModelText(clientModelLabel), translatorBudget, blob => nativeReasoningTag(nativeReasoningMint.owner, blob), refusalMask);
     } catch (err) {
       if (!isTranslatorBudgetExceededError(err)) throw err;
       return anthropicErrorResponse(413, "upstream translation buffer exceeded the safe limit", "request_too_large", "translation_buffer_limit");
@@ -1516,7 +1480,7 @@ async function handleClaudeCountTokensInner(
     // token estimate and sends no tier, so only the IDENTITY is corrected - without this the
     // synthetic id reaches native passthrough as a model Anthropic has never heard of.
     const countFastRow = parseFastOnlyRowId(
-      config, () => decodeClaudeFastSelector(model, cc),
+      config, () => decodeClaudeFastSelector(model, cc, id => namesKnownModel(id, config)),
     );
     if (countFastRow) {
       model = countFastRow.baseId;

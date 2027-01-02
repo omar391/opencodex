@@ -10,8 +10,9 @@ description: Multi-agent surface, guidance при делегировании, pr
 
 | Поле | Тип | По умолчанию | Значение |
 | --- | --- | --- | --- |
-| `multiAgentMode?` | `"v1" \| "default" \| "v2" \| "v2-plaintext"` | `"default"` | `v1` штампует все модели как v1; `v2` штампует все модели как v2. `default` восстанавливает upstream pin'ы (Sol/Terra — v2, Luna — v1) и для остальных следует native flag `multi_agent_v2`. Закрепления каталога применяются к новым сессиям. `v2-plaintext` выбирает V2 для новых сессий и передаёт подходящие задачи открытым текстом без глобального принуждения. Для включения нужен `--acknowledge-plaintext-agent-messages`. |
+| `multiAgentMode?` | `"v1" \| "default" \| "v2" \| "v2-plaintext"` | `"default"` | `v1` и `v2` задают режим для моделей без собственной записи в `multiAgentModeByModel`. `default` восстанавливает upstream pin'ы (Sol/Terra — v2, Luna — v1) и для остальных следует native flag `multi_agent_v2`. Закрепления каталога применяются к новым сессиям. `v2-plaintext` выбирает V2 для новых сессий и передаёт подходящие задачи открытым текстом без глобального принуждения. Для включения нужен `--acknowledge-plaintext-agent-messages`. |
 | `plaintextV2AgentMessages?` | `boolean` | — (не задано) | Экспериментальная опция: явное `true` или `multiAgentMode: "v2-plaintext"` включает передачу аргументов сообщений `spawn_agent`, `send_message` и `followup_task` открытым текстом для подходящих запросов. |
+| `multiAgentModeByModel?` | `Record<string, "v1" \| "v2" \| "v2-plaintext">` | `{}` | Режим для конкретного идентификатора каталога имеет приоритет над общим и гибридным режимами. Используйте `ocx v2 model-mode`. Для `v1` требуется отключить принудительное включение V2, для активации `v2-plaintext` нужен флаг `--acknowledge-plaintext-agent-messages`. |
 | `subagentModels?` | `string[]` | `gpt-6.3-astra`, `gpt-6.2-sol`, `gpt-6-luna` | До 16 bare native-id, account-qualified id `<selector>/<native-openai-model>` или routed-id `provider/model`, которые показываются первыми в списке подагентов. Для нового выбора панель предлагает bare native- и routed-id. При сохранении она сохраняет уже настроенные точные account-qualified id, включая отсутствующие в текущем каталоге. Для добавления нового точного account-qualified id используйте `ocx agent subagents set` или измените конфигурацию. После [однократного обновления Astra](/reference/configuration/agents/#astra-roster-upgrade) явно пустой список сохраняется. |
 | `injectionModel?` | `string` | — | Предпочитаемая native- или routed-модель подагента, которую proxy использует в собственном guidance v2. |
 | `injectionEffort?` | `string` | — | Предпочитаемый effort (`low`–`ultra`), имеющий смысл только вместе с `injectionModel`. |
@@ -26,9 +27,7 @@ description: Multi-agent surface, guidance при делегировании, pr
 
 Управляйте surface через дашборд или `ocx v2 status|on|off|mode <v1|default|v2|v2-plaintext>|threads <n>`.
 Изменения закреплений каталога применяются к новым сессиям; компилятор открытого текста следует текущей настройке для подходящих запросов, включая последующие запросы существующих V2-сессий. `maxConcurrentThreadsPerSession` — это поле
-`PUT /api/v2`, а не ключ `config.json`; `ocx v2 threads <n>` записывает
-`max_concurrent_threads_per_session` в `[features.multi_agent_v2]` файла
-`$CODEX_HOME/config.toml` после включения v2.
+`PUT /api/v2`, а не ключ `config.json`; при включённом глобальном v2 команда `ocx v2 threads <n>` записывает `max_concurrent_threads_per_session` в `[features.multi_agent_v2]` файла `$CODEX_HOME/config.toml`, а когда пины каталога выбирают V2 при выключенном глобальном флаге (`v2-plaintext`, гибридный `v2` или по-модельные V2-пины), API и CLI сохраняют счётчик дочерних агентов (`N`) и зеркалируют `N` в `[agents]` и `N + 1` в `[features.multi_agent_v2]` (`enabled = false`), очищая зеркало при возврате на не-V2 поверхность.
 
 Management API предоставляет `GET`/`PUT /api/v2`, `/api/injection-model`, `/api/effort-caps`,
 `/api/subagent-models` и `/api/subagent-model-fallback`. Обновления injection-model частичные;

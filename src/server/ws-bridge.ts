@@ -12,7 +12,7 @@ import type { ConnectionReplayScope } from "../responses/state/connection-scope"
 import type { HandleResponsesOptions } from "./responses/core-options";
 import type { ServerWebSocket } from "bun";
 import { responsesJsonEventSequence } from "./responses-json-events";
-import { FORWARD_HEADERS } from "../adapters/openai-responses";
+import { FORWARD_HEADERS } from "../adapters/openai-responses/passthrough";
 import type { CodexAuthContext } from "../codex/auth-context";
 import { headersForCodexAuthContext } from "../codex/auth-context";
 import type { ResponsesTerminalStatus } from "../bridge";
@@ -73,7 +73,7 @@ export interface WsData {
    * The upgrade came from a loopback peer on a local listener (src/lib/request-peer-scope.ts).
    * Fixed at the handshake; only `true` counts as local, so an absent value is denied.
    */
-  readonly peerLocal?: boolean;
+  readonly peerLocal?: boolean; readonly unrecognizedApiKeyHeader?: boolean;
   /** Discriminator: Responses reframing vs transparent live/realtime sideband relay. */
   kind?: "responses" | "live-sideband" | "remote-workspace-agent";
   remoteWorkspaceConnection?: { receive(raw: string | Uint8Array): void };

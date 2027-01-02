@@ -1,7 +1,7 @@
 /** Static Cursor model capability table, context-window constants, and effort clamping. */
 
 export type CursorVariantKind = "regular" | "thinking" | "fast" | "thinkingFast";
-export type CursorThinkingOrder = "thinking-then-effort" | "effort-then-thinking" | "bare";
+type CursorThinkingOrder = "thinking-then-effort" | "effort-then-thinking" | "bare";
 
 export interface CursorVariantSpec {
   readonly levels: readonly string[];
@@ -9,7 +9,7 @@ export interface CursorVariantSpec {
   readonly quarantined?: boolean;
 }
 
-export interface CursorCapability {
+interface CursorCapability {
   readonly variants: Partial<Record<CursorVariantKind, CursorVariantSpec>>;
   readonly defaultVariant: CursorVariantKind;
   readonly displayName: string;
@@ -23,13 +23,15 @@ export const CURSOR_CONTEXT_256K = 256_000;
 export const CURSOR_CONTEXT_262K = 262_144;
 export const CURSOR_CONTEXT_272K = 272_000;
 export const CURSOR_CONTEXT_500K = 500_000;
+export const CURSOR_CONTEXT_576K = 576_000;
 export const CURSOR_CONTEXT_1M = 1_000_000;
 /** Gemini publishes the exact power-of-two window, not a rounded 1M. */
 export const CURSOR_CONTEXT_GEMINI = 1_048_576;
 /** Meta publishes 1,048,576 for both Muse Spark 1.3 tiers. */
-export const CURSOR_CONTEXT_MUSE = 1_048_576;
+const CURSOR_CONTEXT_MUSE = 1_048_576;
 
 const FULL = ["low", "medium", "high", "xhigh", "max"] as const;
+const LMHM = ["low", "medium", "high", "max"] as const;
 const LMHX = ["low", "medium", "high", "xhigh"] as const;
 const LMH = ["low", "medium", "high"] as const;
 const LHX = ["low", "high", "xhigh"] as const;
@@ -113,6 +115,7 @@ export const CURSOR_CAPABILITIES: Record<string, CursorCapability> = {
   "grok-4.5": regFast("Cursor Grok 4.5", CURSOR_CONTEXT_500K, LMH, { wirePrefix: "cursor-" }),
   "grok-4.6": regFast("Cursor Grok 4.6", CURSOR_CONTEXT_500K, LMHX, { wirePrefix: "cursor-" }),
   "grok-4.7": regFast("Cursor Grok 4.7", CURSOR_CONTEXT_500K, LMHX),
+  "grok-5-beta": reg("Cursor Grok 5 Beta", CURSOR_CONTEXT_576K, LMHM, { maxModeVerified: true }),
   "gpt-5.1": reg("GPT-5.1", CURSOR_CONTEXT_272K, ["low", "high"]),
   "gpt-5.1-codex-max": reg("GPT-5.1 Codex Max", CURSOR_CONTEXT_272K, LMHX),
   "gpt-5.1-codex-mini": reg("GPT-5.1 Codex Mini", CURSOR_CONTEXT_272K, ["low", "high"]),

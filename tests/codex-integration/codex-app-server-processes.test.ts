@@ -566,10 +566,9 @@ describe("Codex app-server process matching (#476)", () => {
     expect(isWindowsCodexCandidateCommandLine(
       "C:\\x\\codex.opencodex-real-x86_64-pc-windows-msvc.exe app-server",
     )).toBe(false);
-    expect(isWindowsCodexCandidateCommandLine("opencodex app-server")).toBe(false);
-    expect(isWindowsCodexCandidateCommandLine("hermes-codex-bridge-mcp")).toBe(false);
-    expect(isWindowsCodexCandidateCommandLine("hermes-codex-x86_64-pc-windows-msvc.exe")).toBe(false);
-    expect(isWindowsCodexCandidateCommandLine("codex-bridge app-server")).toBe(false);
+    for (const line of ["opencodex app-server", "hermes-codex-bridge-mcp", "hermes-codex-x86_64-pc-windows-msvc.exe", "codex-bridge app-server"]) {
+      expect(isWindowsCodexCandidateCommandLine(line)).toBe(false);
+    }
   });
 
   test("listCodexAppServerProcesses filters injected snapshots", () => {
@@ -785,12 +784,13 @@ describe("Codex session process matching (#2811)", () => {
   });
 
   test("codex-shaped names in arguments or unrelated binaries stay unmatched", () => {
-    expect(isCodexSessionCommandLine("node worker.js codex")).toBe(false);
-    expect(isCodexSessionCommandLine("bash -c codex")).toBe(false);
-    expect(isCodexSessionCommandLine("opencodex")).toBe(false);
-    expect(isCodexSessionCommandLine("codex-bridge serve")).toBe(false);
-    expect(isCodexSessionCommandLine("hermes-codex-x86_64-unknown-linux-gnu")).toBe(false);
-    expect(isCodexSessionCommandLine("")).toBe(false);
+    for (const line of ["node worker.js codex", "bash -c codex", "opencodex", "codex-bridge serve", "hermes-codex-x86_64-unknown-linux-gnu", ""]) {
+      expect(isCodexSessionCommandLine(line)).toBe(false);
+    }
+    for (const line of [String.raw`"C:\Program Files\Codex\codex-chrome-native-host.exe" chrome-extension://example/`, "codex-windows-sandbox-service.exe"]) {
+      expect(isWindowsCodexCandidateCommandLine(line)).toBe(false);
+      expect(isCodexSessionCommandLine(line)).toBe(false);
+    }
   });
 
   function withDarwinProcessFixture(check: (uid: number) => void) {
@@ -890,7 +890,7 @@ describe("CLI /api sync wiring for stale app-servers (#476)", () => {
   const dispatchSource = readFileSync(repoPath("src", "cli", "dispatch.ts"), "utf8");
   const syncSource = readFileSync(repoPath("src", "cli", "sync-command.ts"), "utf8");
   const configRoutesSource = readFileSync(
-    repoPath("src", "server", "management", "config-routes.ts"),
+    repoPath("src", "server", "management", "config-action-routes.ts"),
     "utf8",
   );
 
@@ -971,7 +971,7 @@ describe("CLI /api sync wiring for stale app-servers (#476)", () => {
   test("POST /api/sync attaches staleAppServerHint only after a write and never enumerates processes", () => {
     const syncHandler = configRoutesSource.slice(
       configRoutesSource.indexOf('url.pathname === "/api/sync"'),
-      configRoutesSource.indexOf('url.pathname === "/api/update/check"'),
+      configRoutesSource.indexOf('url.pathname === "/api/update/run"'),
     );
     expect(syncHandler).toContain("attachStaleAppServerHint(result)");
     expect(syncHandler).not.toContain("listCodexAppServerProcesses");

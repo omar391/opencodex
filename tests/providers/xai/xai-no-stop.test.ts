@@ -1,12 +1,13 @@
 import { describe, expect, test } from "bun:test";
 import { createOpenAIChatAdapter, buildOpenAIChatPassthroughRequest } from "../../../src/adapters/openai-chat";
-import { createResponsesPassthroughAdapter } from "../../../src/adapters/openai-responses";
+import { createResponsesPassthroughAdapter } from "../../../src/adapters/openai-responses/passthrough";
 import { PROVIDER_REGISTRY } from "../../../src/providers/registry";
 import { routedProviderConfig } from "../../../src/router";
 import type { OcxParsedRequest, OcxProviderConfig } from "../../../src/types";
 import { withTestTranslatorBudget } from "../../helpers/translator-budget";
 
 const XAI_NO_STOP_MODELS = [
+  "grok-5-beta",
   "grok-4.7",
   "grok-4.7-build-fast",
   "grok-4.6",

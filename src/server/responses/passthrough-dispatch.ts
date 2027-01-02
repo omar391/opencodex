@@ -1,7 +1,4 @@
 import type { AdapterRequest } from "../../adapters/base";
-import { formatErrorResponse } from "../../bridge";
-import { releaseCodexAuthContextProbeLease } from "../../codex/auth-context";
-import { markProxyError } from "../../lib/client-error-body";
 import { isLocalUpstream } from "../../lib/local-upstream";
 import { createProviderOfflineResendWait } from "../../lib/offline-resend";
 import { applyUpstreamRecoveryInit, errorDestinationLabel, fetchWithTransientRetry, hasUpstreamReplayRefusal, isAutomaticReplayBlocked, isNonReplayableResponse, isReplayRefusalResponse, refetchAfterProtocolSafeReset, SendBudgetExhaustedError } from "../../lib/upstream-retry";
@@ -18,8 +15,8 @@ import { resolveWireProtocolOverride } from "../adapter-resolve";
 import { resolveContextPrincipal } from "../auth-cors";
 import { noteAttemptRecoveryWithheld } from "../request-log";
 import { credentialRecoveryStatus } from "../request-log-attempt-recovery";
-import { unboundPoolSpendRefusalResponse } from "../workflow-refusal";
 import { isCodexDaybreakAlias } from "./codex-daybreak-wire";
+import { resolveCodexWsCaller } from "./codex-ws-caller";
 import { CodexWsCooldownTurn } from "./codex-ws-cooldown";
 import { capturePhysicalSendRecovery, codexWsReceiptMode } from "./codex-ws-send-accounting";
 import { isCodexWsUpstreamResponse } from "./codex-ws-wire";
@@ -29,7 +26,9 @@ import { linkAbortSignal } from "./core-lifetime";
 import type { OpaqueBlobRecoveryGuard } from "./core-opaque-recovery";
 import type { PassthroughAdmissionState, ResponsesAdmissionState, ResponsesRequestContext } from "./core-options";
 import { physicalSendAccounting } from "./deferred-send-reporter";
-import { codexWsAdmittedCaller, fetchWithHeaderTimeout, providerFetch, safeHostLabel } from "./fetch-helpers";
+import { codexWsAdmittedCaller, providerFetch } from "./provider-fetch";
+import { fetchWithHeaderTimeout } from "./header-timeout";
+import { safeHostLabel } from "./upstream-host";
 import { createNativeContinuationDispatch } from "./native-continuation-send";
 import { nativeResponseControlEligible } from "./native-response-control";
 import { projectXaiResetRefusal } from "./non-replayable-error";
@@ -37,12 +36,14 @@ import { guardPassthroughCompletion, isResetReplacementStream, selectPassthrough
 import { isOpenAiFlexCapacityResponse, rotatePassthroughKeyOn429 } from "./passthrough-key-rotation";
 import { adoptCodexWsStage } from "./passthrough-observations";
 import { admitInitialPassthroughRequest, buildPassthroughExchangeResult, createPassthroughAmbiguousReplacement, createPassthroughReplayAndPacing, preparePassthroughRebuildRequest, recoverCodexWsSocketDeath, recoverPassthroughOpaqueAndShape, runPassthroughSameTarget429Loop } from "./passthrough-reset-recovery";
-import { mapPassthroughNonBudgetFailure, recoverPassthroughCodex401, recoverPassthroughOAuth401, refuseOversizedPassthroughBody, runPassthroughPoolRotation, type PassthroughAdapterHandoff, type PassthroughCredentialReplay, type PassthroughDispatchEnv, type PassthroughEffectsSlice, type PassthroughRebuildFn, type PassthroughRequestState, type PassthroughSendBudgetState, type PassthroughTransportState } from "./passthrough-send-recovery";
+import { mapPassthroughTransportFailure, recoverPassthroughCodex401, recoverPassthroughOAuth401, refuseOversizedPassthroughBody, runPassthroughPoolRotation, type PassthroughAdapterHandoff, type PassthroughCredentialReplay, type PassthroughDispatchEnv, type PassthroughEffectsSlice, type PassthroughRebuildFn, type PassthroughRequestState, type PassthroughSendBudgetState, type PassthroughTransportState } from "./passthrough-send-recovery";
 import { createPassthroughHandoffHelpers, runPassthroughAutoPauseRecovery } from "./passthrough-tool-inspection";
 import { discardResponseBody, type AttemptSingleShotGuard } from "./recovery-attempt-primitives";
 import { transientSendCapFor } from "./request-send-budget";
 
 export type { PassthroughAdapterHandoff } from "./passthrough-send-recovery";
+
+type PoolTraversal = Parameters<typeof import("./core-codex-account").rotateCodexPoolOnRefusals>[0]["traversal"];
 
 function createPassthroughNativeTransport(env: PassthroughDispatchEnv, codexWsCaller: ReturnType<typeof codexWsAdmittedCaller>) {
   const { requestContext: { config, logCtx, options }, admissionState, requestState: { route, parsed }, transportState, responseEffects, sendBudgetState, upstream, state, transientSendAttempts } = env;
@@ -262,13 +263,11 @@ async function runPassthroughRecoveryLoop(
   rebuildAndRefetch: PassthroughRebuildFn,
   isSelfContained: () => boolean,
   sendAmbiguousReplacement: (signal?: AbortSignal) => Promise<Response>,
+  poolTraversal: PoolTraversal,
 ): Promise<{ upstreamResponse: Response; pool401OutcomeSettled: boolean } | { returned: Response | PassthroughAdapterHandoff }> {
   const { requestContext, admissionState, requestState, transportState, sendBudgetState, upstream, state, transientSendAttempts } = env;
   const { route, parsed } = requestState;
   const { remainingTransientSendBudget, sendBudgetExhausted, compactHandoffSendCeiling } = sendBudgetState;
-  const poolTraversal: Parameters<typeof import("./core-codex-account").rotateCodexPoolOnRefusals>[0]["traversal"] = {
-    visited: new Set<string>(), identities: [], deadline: Date.now() + CODEX_POOL_TRAVERSAL_ADMISSION_MS,
-  };
   const guards = { opaque: { attempted: false } as OpaqueBlobRecoveryGuard, upload: { attempted: false } as AttemptSingleShotGuard, effort: { attempted: false } as AttemptSingleShotGuard };
   const oauth401State = { attempted: transportState.oauth401ReplayAttempted };
   const codex401State = { kind: null as "main" | "stored" | null, pool401OutcomeSettled: false };
@@ -352,7 +351,8 @@ export async function preparePassthroughExchange(
   const { config, logCtx, options, req } = requestContext;
   const { route, parsed, clientRequestedStream } = requestState;
   const { transientSendReporter, claimAmbiguousResend, compactHandoffSendCeiling } = sendBudgetState;
-  const codexWsCaller = codexWsAdmittedCaller(options.replayPrincipal, () => resolveContextPrincipal(req, config, options.admission));
+  const admittedCaller = codexWsAdmittedCaller(options.replayPrincipal, () => resolveContextPrincipal(req, config, options.admission));
+  const codexWsCaller = admittedCaller ?? resolveCodexWsCaller(req, config, options);
   const admitted = await admitInitialPassthroughRequest({ requestContext, admissionState, nativeHostState, requestState, transportState, responseEffects });
   if (admitted instanceof Response) return admitted;
   const { tools, state, hostCircuit } = admitted;
@@ -379,8 +379,9 @@ export async function preparePassthroughExchange(
   const { bindRefreshedAdapter, handoffToChat } = createPassthroughHandoffHelpers({ requestContext, requestState, transportState, upstream, cleanupUpstreamAbort });
   const preOutputRefusals = new PoolPreOutputRefusals();
   const env: PassthroughDispatchEnv = {
-    requestContext, admissionState, requestState, transportState, responseEffects, sendBudgetState, hostCircuit,
-    codexWsCooldown: new CodexWsCooldownTurn(codexWsCaller), upstream, cleanupUpstreamAbort, connectMs,
+    requestContext: { ...requestContext, options: { ...options, codexWsCaller } },
+    admissionState, requestState, transportState, responseEffects, sendBudgetState, hostCircuit,
+    codexWsCooldown: new CodexWsCooldownTurn(admittedCaller), upstream, cleanupUpstreamAbort, connectMs,
     sendConnectMs: () => route.provider.authMode === "forward" ? resolveConnectTimeoutMs(config.connectTimeoutMs, { localUpstream: isLocalUpstream(state.request.url) }) : 0,
     upstreamRequestsStream: parsed.stream === true || isCanonicalOpenAiForwardProvider(route.provider),
     canonicalBufferedJson: clientRequestedStream !== true && isCanonicalOpenAiForwardProvider(route.provider),
@@ -404,11 +405,7 @@ export async function preparePassthroughExchange(
     bindRefreshedAdapter, handoffToChat,
     transportFailureResponse: (err, replay) => {
       cleanupUpstreamAbort(); upstream.abort();
-      if (err instanceof SendBudgetExhaustedError) {
-        logCtx.terminalSource = "synthetic"; hostCircuit.release(); releaseCodexAuthContextProbeLease(admissionState.authCtx);
-        return unboundPoolSpendRefusalResponse(logCtx) ?? markProxyError(formatErrorResponse(429, "request_send_budget_exhausted", err.message));
-      }
-      return mapPassthroughNonBudgetFailure(env, err, replay);
+      return mapPassthroughTransportFailure(env, err, replay);
     },
   };
   const initialBodyRefusal = env.refuseOversizedOutboundBody(state.request);
@@ -419,6 +416,7 @@ export async function preparePassthroughExchange(
   const nativeTransport = createPassthroughNativeTransport(env, codexWsCaller);
   const sendAmbiguousReplacement = createPassthroughAmbiguousReplacement(env);
 
+  const poolTraversal: PoolTraversal = { visited: new Set<string>(), identities: [], deadline: Date.now() + CODEX_POOL_TRAVERSAL_ADMISSION_MS };
   let initialResponse: Response;
   try {
     initialResponse = await fetchWithTransientRetry(
@@ -447,7 +445,7 @@ export async function preparePassthroughExchange(
   }
 
   const rebuildAndRefetch = createPassthroughRebuildFetcher(env, nativeTransport);
-  const recovered = await runPassthroughRecoveryLoop(env, initialResponse, nativeTransport, rebuildAndRefetch, () => pacing.ambiguousResend()?.selfContained === true, sendAmbiguousReplacement);
+  const recovered = await runPassthroughRecoveryLoop(env, initialResponse, nativeTransport, rebuildAndRefetch, () => pacing.ambiguousResend()?.selfContained === true, sendAmbiguousReplacement, poolTraversal);
   if ("returned" in recovered) return recovered.returned;
   const upstreamResponse = await guardPassthroughCompletion(recovered.upstreamResponse, state.request, config, upstream.signal, logCtx, rebuildAndRefetch);
   return buildPassthroughExchangeResult(env, tools, upstreamResponse, recovered.pool401OutcomeSettled);

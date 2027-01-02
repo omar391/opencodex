@@ -13,7 +13,7 @@ import {
 } from "./serve-contract";
 import { serveDiscoveredModels } from "./serve-models-route";
 import { modelAliasIdPromoter } from "./model-alias-id";
-import { localShadowFollowScope } from "../responses/shadow-follow-conversation";
+import { isUnrecognizedLoopbackApiKey, localShadowFollowScope } from "../responses/shadow-follow-conversation";
 import { isLinkManagementPath } from "../../link/management-routes";
 import { takeRouteProof } from "../../link/route-proof";
 import {
@@ -67,7 +67,7 @@ import {
   codexModelEntitlementStateForAccount,
 } from "../../codex/model-entitlements";
 import { resolveAdmittedCodexModelEntitlements } from "../../codex/model-entitlement-admission";
-import { CatalogGatherBusyError } from "../../codex/catalog/provider-fetch";
+import { CatalogGatherBusyError } from "../../codex/catalog/routed-gather";
 import {
   registerCodexWebSocket,
   tryReserveCodexWebSocket,
@@ -153,10 +153,8 @@ import {
 } from "../live";
 import { handleAudioTranscriptions } from "../audio-transcriptions";
 import { handleLiveSessionCreate } from "../audio-live-sessions";
-import {
-  resolveAudioAdmission,
-  TRANSCRIPTION_MODEL,
-} from "../audio-upstream";
+import { TRANSCRIPTION_MODEL } from "../../lib/transcription-models";
+import { resolveAudioAdmission } from "../audio-upstream";
 import { resolveAudioClient } from "../audio-client";
 import { resolveDictationSocket } from "../audio-dictation";
 import {
@@ -240,7 +238,6 @@ import { runWithFeatureSnapshot } from "../../features/kill-switches";
 import { interceptedRequestPeerAddress } from "../../claude/intercept/listener";
 
 export {
-  claudeInterceptRouteAllowed,
   trustedLoopbackForIngress,
   type ServerIngress,
   type ServeOptionsContext,
@@ -614,7 +611,7 @@ export function createServeOptions(ctx: ServeOptionsContext) {
             websocketLease,
             sessionLaneIdFromRequest(req.headers),
             classifyUsageClient(req.headers), replayPrincipal, replayScope, handshakePrincipal,
-          ), shadowFollowLocalScope, peerLocal: currentRequestIsLocal() },
+          ), shadowFollowLocalScope, peerLocal: currentRequestIsLocal(), unrecognizedApiKeyHeader: isUnrecognizedLoopbackApiKey(unidentifiedLoopback, req.headers) },
         })) return undefined as unknown as Response;
         releaseConnectionReplayScope(replayScope);
         websocketLease.release();
@@ -1193,7 +1190,8 @@ export function createServeOptions(ctx: ServeOptionsContext) {
             throw error;
           }
           return withRequestLogId(
-            withCors(responseWithDeferredRequestLog(response, requestId, start, logCtx), req, policy),
+            // Buffered native SSE can finalize the request before returning JSON.
+            withCors(logged ? response : responseWithDeferredRequestLog(response, requestId, start, logCtx), req, policy),
             requestId, true,
           );
         }, { requestId, start, logCtx });

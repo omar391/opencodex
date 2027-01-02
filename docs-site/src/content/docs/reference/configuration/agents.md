@@ -48,9 +48,9 @@ still depends on upstream support for your account.
 
 | Field | Type | Default | Meaning |
 | --- | --- | --- | --- |
-| `multiAgentMode?` | `"v1" \| "default" \| "v2" \| "v2-plaintext"` | `"default"` | `v1` stamps every catalog model as v1; `v2` stamps every model as v2. `default` restores upstream pins (Sol/Terra v2, Luna v1) and otherwise follows the native `multi_agent_v2` flag. `v2-plaintext` also enables experimental plaintext task delivery and disables the global override. Catalog pins apply to new sessions; enabled compilation also affects subsequent eligible requests from existing V2 sessions. |
+| `multiAgentMode?` | `"v1" \| "default" \| "v2" \| "v2-plaintext"` | `"default"` | `v1` and `v2` set the default for models without a `multiAgentModeByModel` entry. `default` restores upstream pins (Sol/Terra v2, Luna v1) and otherwise follows the native `multi_agent_v2` flag. `v2-plaintext` also enables experimental plaintext task delivery and disables the global override. Catalog pins apply to new sessions; enabled compilation also affects subsequent eligible requests from existing V2 sessions. |
 | `keepNativeChatGptOnV1?` | `boolean` | `false` | When `multiAgentMode` is `"v2"`, disable the global V2 override, stamp ChatGPT-native rows as v1, and keep routed rows on v2. Codex resolves the global override before catalog pins, so both parts are required for a ChatGPT parent to spawn routed children without backend-encrypted tasks ([#92](https://github.com/lidge-jun/opencodex/issues/92)). Ignored in `v1` and `default`. |
-| `multiAgentModeByModel?` | `Record<string, "v1" \| "v2" \| "v2-plaintext">` | `{}` | Gives single catalog models their own surface, keyed by model id (`gpt-6.2-sol`, `provider/model`). A listed model uses its value for new sessions; every other model follows `multiAgentMode`. `v2-plaintext` puts the model on v2 and compiles its native v2 task messages to plaintext, with the same acknowledgement as the mode. A `v1` entry needs the global V2 override off, because Codex resolves that override before catalog pins: an explicit mode turns it off for you, and `default` refuses the entry while it is on. Set entries with `ocx v2 model-mode`. |
+| `multiAgentModeByModel?` | `Record<string, "v1" \| "v2" \| "v2-plaintext">` | `{}` | Set a mode by catalog ID with `ocx v2 model-mode`. It takes precedence over the global mode and the hybrid setting. A new `v2-plaintext` entry requires `--acknowledge-plaintext-agent-messages` and selects v2 with plaintext compilation for eligible requests. A `v1` entry requires the global V2 override off. In `default` mode turn it off first. In other modes adding a `v1` entry turns it off. |
 | `subagentModels?` | `string[]` | `gpt-6.3-astra`, `gpt-6.2-sol`, `gpt-6-luna` | Up to 16 bare native, account-qualified `<selector>/<native-openai-model>`, or routed `provider/model` ids featured first in the sub-agent picker. The dashboard offers bare native and routed ids as new choices and preserves already-configured exact account-qualified ids when saving, including ids unavailable in the current catalog. To add a new exact account-qualified id, use `ocx agent subagents set` or edit the configuration. After the [one-time Astra upgrade](#astra-roster-upgrade), an explicit empty list is preserved. |
 | `injectionModel?` | `string` | — | Preferred native or routed sub-agent model used in proxy-authored v2 delegation guidance. |
 | `injectionEffort?` | `string` | — | Preferred effort (`low` through `ultra`), meaningful only with `injectionModel`. |
@@ -72,13 +72,20 @@ Manage the surface with the dashboard or
 `ocx v2 status|on|off|mode <v1|default|v2|v2-plaintext>|model-mode <model> <v1|v2|v2-plaintext|default>|keep-native-v1 <on|off>|threads <n>|mode-hint <text|--clear>`; entering `v2-plaintext`, as the mode or for one model, requires `--acknowledge-plaintext-agent-messages`.
 Catalog pin changes apply to new sessions; the plaintext compiler follows the current setting for eligible requests, including later requests from existing V2 sessions. `maxConcurrentThreadsPerSession` is a `PUT /api/v2` field, not a
 `config.json` key; `ocx v2 threads <n>` writes `max_concurrent_threads_per_session` under
-`[features.multi_agent_v2]` in Codex's `$CODEX_HOME/config.toml` after v2 is enabled.
+`[features.multi_agent_v2]` in Codex's `$CODEX_HOME/config.toml` when global v2 is enabled,
+and mirrors both `[agents].max_concurrent_threads_per_session` (child units, `N`) and
+`[features.multi_agent_v2].max_concurrent_threads_per_session` (total units, `N + 1`, keeping
+`enabled = false`) whenever catalog pins select V2 while the global override stays off
+(`v2-plaintext`, hybrid `v2` with `keepNativeChatGptOnV1`, `v2` with per-model `v1` pins, or
+per-model `v2`/`v2-plaintext` pins).
 
 The Models page's sub-agent limit counts children. A stored V2 total of 1 is root-only
 and displays 0; setting one child saves a V2 total of 2. New child limits must be at least
 1, and both the child count and converted API value must be safe integers (at most
-9,007,199,254,740,991). With global V2 disabled, including hybrid mode, no root slot is added.
-The API rejects unsafe limits with 400 before changing the feature flag or configuration.
+9,007,199,254,740,991; mirrored V2 saves cap at 1,000,000 children). With global V2 disabled,
+API and CLI values stay in child units (`N`); when catalog pins select V2, OpenCodex mirrors
+`N + 1` into `[features.multi_agent_v2]` and cleans up that mirror when switching back to a
+non-V2 surface. The API rejects unsafe limits with 400 before changing the feature flag or configuration.
 
 **Always proactive delegation** in Subagents → Advanced (formerly **Ultra mode**) changes the
 delegation trigger without changing reasoning effort. Its preset preserves user instructions,

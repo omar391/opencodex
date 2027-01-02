@@ -6,9 +6,21 @@
 state behind the default-off `codexWsIncrementalUpload` switch. The process flag lives in
 `src/config/codex-ws-incremental-setting.ts`, so config loading never reaches the Responses
 transport from a Child or Hub client; the transport subscribes to clear its state on disable.
-It implies cross-turn reuse for requests with a resolved data-plane caller principal.
-Unidentified requests, including keyless loopback requests, use one-shot sockets and neither
-send a delta nor retain a prefix. Caller identity comes from admission, never the request body.
+Enabling incremental upload also enables cross-turn reuse for attempts that resolve a
+trusted WebSocket caller key. `src/server/responses/codex-ws-caller.ts` resolves an
+admitted data-plane principal (`principal:*`) first; on a verified local loopback request
+(`admission.kind === "loopback"` and `currentRequestIsLocal()`) without an unrecognized
+API-key header or revoked WebSocket principal, it derives a process-local HMAC key from
+either the captured ChatGPT OAuth JWT credential (`loopback-auth:*`, hashing the full
+bearer string and account id so distinct tokens with the same account claim stay isolated)
+or a live loopback WebSocket `ConnectionReplayScope` (`loopback-ws:*`). While enabled,
+the planner counts each ordinary canonical WebSocket attempt without a resolved caller as
+`unidentifiedCaller` before sending; such attempts (including non-loopback, forwarded,
+revoked WebSocket principal, unrecognized API-key header and unauthenticated HTTP loopback
+requests) use one-shot sockets and neither send a delta nor retain a prefix.
+`src/server/responses/core-codex-account.ts` forwards both `codexWsCooldown` and
+`codexWsCaller` to `providerFetch` on alternate-account retries. Caller identity comes
+from admission or verified loopback session state, never the request body.
 Ordinary canonical ChatGPT creates can send only newly
 appended input and the acknowledged response ID when the envelope and full prefix match.
 Previously sent input items must match every field of the adapter-prepared input. Only
@@ -63,9 +75,14 @@ Idle retention is at most ten minutes, total age fifty minutes and 32 exchanges 
 comparison state is capped at 64 MiB per context and 128 MiB across contexts. Those caps
 cover retained comparison keys only. An incremental delta needs its full create for recovery until
 the upstream response commits. Only the delta has to fit a frame, so the recovery text can reach the inbound
-body limit. At commitment the ordinary exchange drops the HTTP fallback, dispatch callbacks and full
-delta recovery text. The sent frame remains available for failure diagnostics and the comparison keys
-for completion. Native control keeps its separate continuation state.
+body limit. Ordinary exchanges release the serialized `frameText`, `prepared.frameText`,
+`incrementalPlan.frameText` and `incrementalPlan.fullFrameText` immediately after send for
+non-delta and post-recovery creates, and at commitment alongside HTTP fallback and dispatch
+callbacks for delta creates, while recording the sent byte length for failure diagnostics
+and keeping compact comparison keys for completion. Native control releases `prepared.frameText`
+on settle and keeps its separate continuation state. `src/server/responses/codex-ws-request.ts`
+reuses the parsed request object across eligibility, reuse identity and incremental planning
+and clears it before exchange start.
 Disabling the feature clears comparison state.
 Even a cold create waits for the selected socket's handshake before the size decision.
 The [connection's message limit](responses-wire-shapes.md) applies to the frame about to
@@ -82,7 +99,7 @@ admission callback; `src/server/responses/codex-ws-request.ts` carries the reque
 `src/server/responses/codex-ws-exchange.ts` checks frame sizes, handles HTTP fallback, records dispatch and seeds completed prefixes;
 `src/server/responses/codex-ws-session.ts` and `src/server/responses/codex-ws-pool.ts` hold
 socket lifetime and retention limits;
-`src/server/responses/fetch-helpers.ts` keeps the explicit-proxy WS path and history slimming;
+`src/server/responses/provider-fetch.ts` keeps the explicit-proxy WS path and history slimming;
 `src/server/responses/codex-ws-send-accounting.ts` keeps observe-only combo bookings at the physical
 receipt. The selected WebSocket executor captures recovery admission for a proxy delta.
 Auto observes the model and tier on each accepted create, including continuations and recovery.
@@ -91,14 +108,14 @@ through turn-state redemption and input slimming only when each replacement matc
 
 `src/server/management/system-routes.ts` exposes content-free send/reference byte counters.
 They compare WS JSON frames with full JSON, not compressed HTTP or interface billing.
-`tests/responses/codex-ws-incremental.test.ts` covers prefix changes, one-shot sockets for
+tests/responses/codex-ws-incremental.test.ts covers prefix changes, one-shot sockets for
 unidentified callers, named route separation, unknown completion, ciphertext changes,
 references and image-policy composition.
-`tests/responses/codex-ws-cache-miss.test.ts` covers bounded continuation recovery and its
+tests/responses/codex-ws-cache-miss.test.ts covers bounded continuation recovery and its
 caller, admission, cancellation, output-commit and full-frame-size exclusions.
-`tests/responses/codex-ws-recovery-budget.test.ts` covers admission to the selected Combo
+tests/responses/codex-ws-recovery-budget.test.ts covers admission to the selected Combo
 account's spend ceiling for a full resend.
-`tests/responses/codex-ws-pool-contention.test.ts` checks continuation across the old
+tests/responses/codex-ws-pool-contention.test.ts checks continuation across the old
 idle/age deadlines and expiry at the bounded replacement deadlines. These are retention
 limits, not upstream availability guarantees; peer closure still drops all socket state.
 
@@ -138,7 +155,7 @@ state unchanged. The native `/responses/compact` endpoint receives the full cont
 Before the latest user message, oversized inline images become text
 placeholders and oversized tool text keeps bounded head/tail excerpts. Current-turn
 items, remote URLs and file references remain intact. This is a lossy context policy,
-not an exactly-once image cache; its default is off. `tests/responses/upstream-history-slim.test.ts`
+not an exactly-once image cache; its default is off. tests/responses/upstream-history-slim.test.ts
 exercises current-turn retention, UTF-8 excerpts and destination/encoding gating.
 Socket continuation follows the [incremental contract](#incremental-websocket-continuation).
 
@@ -214,6 +231,6 @@ A turn sent over HTTP this way records the attempt fallback `recent-disconnects`
 that rewrites only the WebSocket transport does not see it, as with every other HTTP fallback.
 Emitted diagnostics contain only bounded `transport`, `reason`, `stage` and numeric
 `closeCode` fields.
-`tests/responses/ws-upstream-cooldown.test.ts` covers the deterministic state machine,
+tests/responses/ws-upstream-cooldown.test.ts covers the deterministic state machine,
 exact boundaries, concurrent probes, stale callbacks, pressure, incremental turns,
 retryOnReset settings and pooled account/egress separation.
